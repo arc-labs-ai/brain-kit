@@ -14,13 +14,15 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type ClientTarget,
+  type ConfigFile,
   SERVER_NAME,
+  agentSkillsDir,
   mergeServer,
   ownsEntry,
   readServer,
   uninstall,
 } from "../src/clients/index.js";
-import { installSkills, removeSkills, skillsDir } from "../src/clients/skills.js";
+import { installSkills, removeSkills } from "../src/clients/skills.js";
 
 const OURS_REMOTE = {
   url: "https://mcp.stg.arc-labs.ai/mcp",
@@ -41,9 +43,15 @@ function target(configPath: string): ClientTarget {
   return {
     id: "test-client",
     label: "Test Client",
-    writer: { kind: "json", path: configPath },
+    writer: {
+      kind: "json",
+      path: configPath,
+      key: "mcpServers",
+      entry: () => OURS_REMOTE,
+    },
     evidence: [],
-    readsSkills: true,
+    skills: { kind: "directory", path: agentSkillsDir() },
+    restart: "restart it",
     transports: ["http", "stdio"],
     docs: "",
   };
@@ -53,6 +61,11 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "brain-disconnect-"));
   path = join(dir, "mcp.json");
 });
+
+/** The config file under test, with the key every client here reads. */
+function file(configPath: string = path): ConfigFile {
+  return { path: configPath, key: "mcpServers" };
+}
 
 function read(): Record<string, unknown> {
   return JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
@@ -109,24 +122,24 @@ describe("removing our server from a config", () => {
         editorPreference: "do not touch",
       }),
     );
-    mergeServer(path, SERVER_NAME, OURS_REMOTE);
+    mergeServer(file(), SERVER_NAME, OURS_REMOTE);
 
     const removal = uninstall(target(path), false);
     expect(removal.status).toBe("removed");
-    expect(readServer(path, SERVER_NAME)).toBeUndefined();
-    expect(readServer(path, "theirs")).toBeTruthy();
+    expect(readServer(file(), SERVER_NAME)).toBeUndefined();
+    expect(readServer(file(), "theirs")).toBeTruthy();
     expect(read().editorPreference).toBe("do not touch");
   });
 
   /** THE test. A server under our name that we did not write stays put. */
   it("refuses to delete somebody else's server of the same name", () => {
     const theirs = { url: "https://brain.example.com/mcp", headers: {} };
-    mergeServer(path, SERVER_NAME, theirs);
+    mergeServer(file(), SERVER_NAME, theirs);
 
     const removal = uninstall(target(path), false);
     expect(removal.status).toBe("kept");
     expect(removal.detail).toContain("not one of ours");
-    expect(readServer(path, SERVER_NAME)).toEqual(theirs);
+    expect(readServer(file(), SERVER_NAME)).toEqual(theirs);
   });
 
   it("reports an absent entry as absent rather than as a failure", () => {
@@ -140,13 +153,13 @@ describe("removing our server from a config", () => {
   });
 
   it("writes nothing on a dry run", () => {
-    mergeServer(path, SERVER_NAME, OURS_REMOTE);
+    mergeServer(file(), SERVER_NAME, OURS_REMOTE);
     const before = readFileSync(path, "utf8");
 
     const removal = uninstall(target(path), true);
     expect(removal.status).toBe("would");
     expect(readFileSync(path, "utf8")).toBe(before);
-    expect(readServer(path, SERVER_NAME)).toEqual(OURS_REMOTE);
+    expect(readServer(file(), SERVER_NAME)).toEqual(OURS_REMOTE);
   });
 
   /**
@@ -187,44 +200,44 @@ describe("removing the shared skills", () => {
   });
 
   it("removes the ones it installed", () => {
-    const installed = installSkills(false);
+    const installed = installSkills(false, [agentSkillsDir()]);
     expect(installed.length).toBeGreaterThan(0);
     expect(installed.every((s) => s.status === "installed")).toBe(true);
 
-    const removed = removeSkills(false);
+    const removed = removeSkills(false, [agentSkillsDir()]);
     expect(removed.length).toBe(installed.length);
     expect(removed.every((s) => s.status === "removed")).toBe(true);
     for (const skill of removed) {
-      expect(existsSync(join(skillsDir(), skill.name))).toBe(false);
+      expect(existsSync(join(agentSkillsDir(), skill.name))).toBe(false);
     }
   });
 
   it("leaves a skill it did not install, even under one of our names", () => {
-    const installed = installSkills(false);
+    const installed = installSkills(false, [agentSkillsDir()]);
     const name = installed[0]?.name;
     if (name === undefined) throw new Error("no bundled skills to test with");
 
     // Theirs: same name, no marker file.
-    const mine = join(skillsDir(), name);
-    removeSkills(false);
+    const mine = join(agentSkillsDir(), name);
+    removeSkills(false, [agentSkillsDir()]);
     mkdirSync(mine, { recursive: true });
     writeFileSync(join(mine, "SKILL.md"), "---\nname: mine\n---\n");
 
-    expect(removeSkills(false)).toEqual([]);
+    expect(removeSkills(false, [agentSkillsDir()])).toEqual([]);
     expect(existsSync(join(mine, "SKILL.md"))).toBe(true);
   });
 
   it("deletes nothing on a dry run", () => {
-    installSkills(false);
-    const planned = removeSkills(true);
+    installSkills(false, [agentSkillsDir()]);
+    const planned = removeSkills(true, [agentSkillsDir()]);
     expect(planned.length).toBeGreaterThan(0);
     expect(planned.every((s) => s.status === "skipped")).toBe(true);
     for (const skill of planned) {
-      expect(existsSync(join(skillsDir(), skill.name))).toBe(true);
+      expect(existsSync(join(agentSkillsDir(), skill.name))).toBe(true);
     }
   });
 
   it("reports nothing on a machine with no skills directory", () => {
-    expect(removeSkills(false)).toEqual([]);
+    expect(removeSkills(false, [agentSkillsDir()])).toEqual([]);
   });
 });

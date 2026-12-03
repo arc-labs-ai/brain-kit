@@ -41,13 +41,13 @@ import {
   MARKETPLACE,
   type Removal,
   SERVER_NAME,
+  allSkillDirs,
   backupPath,
   detect,
   knownIds,
   removeMarketplace,
   removeSkills,
   resolveClients,
-  skillsDir,
   uninstall,
 } from "../clients/index.js";
 import { type Mark, dim, field, heading, item, nextSteps, problem, say } from "../ui.js";
@@ -114,13 +114,17 @@ export function disconnect(options: DisconnectOptions): number {
     item(markOf(marketplace.status), `marketplace: ${MARKETPLACE}`, marketplace.detail);
   }
 
-  // Skills are machine-wide rather than per-client, so they are removed once,
-  // not once per client — and only the ones carrying our marker.
-  const skills = options.keepSkills ? [] : removeSkills(options.dryRun);
+  // Every directory any client reads, not only the ones the clients present
+  // here read: a client that has since been uninstalled still left our skills
+  // in its directory, and a cleanup that misses them reports a clean machine.
+  // Only the copies carrying our marker are touched.
+  const dirs = allSkillDirs();
+  const where = dirs.join(" and ");
+  const skills = options.keepSkills ? [] : removeSkills(options.dryRun, dirs);
   if (options.keepSkills) {
-    item("skip", "skills", `left in ${skillsDir()} — --keep-skills`);
+    item("skip", "skills", `left in ${where} — --keep-skills`);
   } else if (skills.length === 0) {
-    item("skip", "skills", `none of ours in ${skillsDir()}`);
+    item("skip", "skills", `none of ours in ${where}`);
   } else {
     for (const skill of skills) {
       item(

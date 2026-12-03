@@ -13,13 +13,18 @@
  * That is why this installer exists and the MCP package's did not. A server is
  * tools; a setup tool ships tools *and* the knowledge of how to use them.
  *
- * ## Why one directory serves nearly every client
+ * ## Which directories a run writes to
  *
- * `~/.agents/skills` is the cross-tool convention: Codex reads it as its USER
- * tier, and Cursor, Copilot and Gemini CLI read the same path. So one authored
- * copy of each skill reaches all of them, and the per-client work is zero.
- * Claude Code is the exception by design — its plugin carries the same skills,
- * versioned with the plugin, so it is not given a second copy here.
+ * Each client names its own personal skills directory, and the registry
+ * carries it — see `SkillSurface` in `targets.ts`. In practice that is two
+ * directories: the cross-tool `~/.agents/skills`, which Codex, Cursor,
+ * Windsurf, Gemini CLI and Warp all read, and `~/.copilot/skills`, which is
+ * the only personal location VS Code's Copilot harness reads. Claude Code
+ * takes neither: its plugin carries the same skills, versioned with it.
+ *
+ * Every directory gets the same bytes. Two copies that disagree would give
+ * two clients on one machine different answers for the same tools, which is
+ * what `skillDrift` exists to catch.
  */
 
 import {
@@ -36,11 +41,6 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MARKETPLACE, PLUGIN } from "./install.js";
-
-/** The shared skills directory every modern agent CLI reads. */
-export function skillsDir(): string {
-  return join(homedir(), ".agents", "skills");
-}
 
 /**
  * Where this package's own skills live on disk.
@@ -61,7 +61,8 @@ export type SkillDrift = {
 
 type SkillDriftPaths = {
   bundled?: string;
-  portable?: string;
+  /** The delivered skills directories to compare against the shipped copy. */
+  portable: string[];
   pluginCache?: string;
 };
 
@@ -71,9 +72,8 @@ type SkillDriftPaths = {
  * A client can otherwise appear healthy while its users receive different
  * answers for the same tool, depending only on which copy it loaded.
  */
-export function skillDrift(paths: SkillDriftPaths = {}): SkillDrift[] {
+export function skillDrift(paths: SkillDriftPaths): SkillDrift[] {
   const reference = paths.bundled ?? bundledSkillsDir();
-  const portable = paths.portable ?? skillsDir();
   const pluginCache =
     paths.pluginCache ??
     join(homedir(), ".claude", "plugins", "cache", MARKETPLACE, PLUGIN);
@@ -92,7 +92,7 @@ export function skillDrift(paths: SkillDriftPaths = {}): SkillDrift[] {
     const referenceBytes = readBytes(join(skill, "SKILL.md"));
     if (!referenceBytes) continue;
     const copies = [
-      join(portable, name, "SKILL.md"),
+      ...paths.portable.map((dir) => join(dir, name, "SKILL.md")),
       ...pluginSkillPaths(pluginCache, name),
     ];
     const differing = copies.filter((path) => {
@@ -121,12 +121,14 @@ export type SkillResult = {
  */
 const MARKER = ".brain-installed";
 
-/** Install every bundled skill into the shared directory. */
-export function installSkills(dryRun: boolean): SkillResult[] {
+/** Install every bundled skill into each of `dirs`. */
+export function installSkills(dryRun: boolean, dirs: string[]): SkillResult[] {
   const source = bundledSkillsDir();
   if (!existsSync(source)) return [];
+  return dirs.flatMap((dir) => installInto(source, dir, dryRun));
+}
 
-  const target = skillsDir();
+function installInto(source: string, target: string, dryRun: boolean): SkillResult[] {
   const results: SkillResult[] = [];
 
   for (const name of readdirSync(source)) {
@@ -183,8 +185,11 @@ export function installSkills(dryRun: boolean): SkillResult[] {
  * delete — and since `installSkills` refuses to overwrite an unmarked skill in
  * the first place, an unmarked one here was never ours to begin with.
  */
-export function removeSkills(dryRun: boolean): SkillResult[] {
-  const target = skillsDir();
+export function removeSkills(dryRun: boolean, dirs: string[]): SkillResult[] {
+  return dirs.flatMap((dir) => removeFrom(dir, dryRun));
+}
+
+function removeFrom(target: string, dryRun: boolean): SkillResult[] {
   if (!existsSync(target)) return [];
   const results: SkillResult[] = [];
   for (const name of readdirSync(target)) {
@@ -204,12 +209,11 @@ export function removeSkills(dryRun: boolean): SkillResult[] {
   return results;
 }
 
-/** Which of our skills are currently installed, for `doctor`. */
-export function installedSkills(): string[] {
-  const target = skillsDir();
-  if (!existsSync(target)) return [];
-  return readdirSync(target).filter((name) => {
-    const path = join(target, name);
+/** Which of our skills are installed in `dir`, for `doctor`. */
+export function installedSkills(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((name) => {
+    const path = join(dir, name);
     return isSkill(path) && isOurs(path);
   });
 }

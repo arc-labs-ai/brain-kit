@@ -23,6 +23,7 @@
 
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
+import type { ServerEntry } from "./json.js";
 
 /**
  * A **remote** MCP server — the normal case.
@@ -67,12 +68,108 @@ export type Transport = ServerSpec["transport"];
 
 /** How a client is configured. */
 export type Writer =
-  /** Merge into a JSON file's `mcpServers`. */
-  | { kind: "json"; path: string }
+  /**
+   * Merge into a JSON config file's server map.
+   *
+   * `key` is the map's key in that file and `entry` is that format's spelling
+   * of a server. Both are per-client: a map under a key the client does not
+   * read, or an endpoint in a field it does not read, is a config that parses
+   * and serves nothing.
+   */
+  | { kind: "json"; path: string; key: string; entry: (spec: ServerSpec) => ServerEntry }
   /** Shell out to the client's own CLI, which owns its config format. */
   | { kind: "cli"; bin: string }
   /** Install the Claude Code plugin, which carries the server and the skill. */
   | { kind: "plugin"; bin: string };
+
+/**
+ * The spelling most formats read: the endpoint under `url`, a local server
+ * under `command`/`args`/`env`, and no transport named in the entry.
+ */
+function plainEntry(spec: ServerSpec): ServerEntry {
+  return spec.transport === "http"
+    ? { url: spec.url, headers: bearer(spec.apiKey) }
+    : { command: spec.command, args: spec.args, env: spec.env };
+}
+
+/** VS Code names the transport in the entry: `http` or `stdio`. */
+function vscodeEntry(spec: ServerSpec): ServerEntry {
+  return spec.transport === "http"
+    ? { type: "http", url: spec.url, headers: bearer(spec.apiKey) }
+    : { type: "stdio", command: spec.command, args: spec.args, env: spec.env };
+}
+
+/**
+ * Gemini CLI reads a streamable-HTTP endpoint from `httpUrl`.
+ *
+ * Its `url` is the SSE endpoint, so writing the endpoint there configures a
+ * protocol Brain's server does not speak.
+ */
+function geminiEntry(spec: ServerSpec): ServerEntry {
+  return spec.transport === "http"
+    ? { httpUrl: spec.url, headers: bearer(spec.apiKey) }
+    : { command: spec.command, args: spec.args, env: spec.env };
+}
+
+/**
+ * Cline names a remote transport `streamableHttp` and names none for a local
+ * server.
+ *
+ * The `type` is written and never left out: an entry carrying a `url` with no
+ * `type` selects Cline's legacy SSE transport, which Brain's server does not
+ * speak, and the omission is a frozen compatibility guarantee rather than an
+ * oversight that might be corrected.
+ */
+function clineEntry(spec: ServerSpec): ServerEntry {
+  return spec.transport === "http"
+    ? { type: "streamableHttp", url: spec.url, headers: bearer(spec.apiKey) }
+    : { command: spec.command, args: spec.args, env: spec.env };
+}
+
+/**
+ * Copilot CLI names the transport `http` or `local`, and enables a server's
+ * tools by name.
+ *
+ * `["*"]` is every tool. The format documents no default for an entry that
+ * omits the list, so the list is always written.
+ */
+function copilotEntry(spec: ServerSpec): ServerEntry {
+  const tools = ["*"];
+  return spec.transport === "http"
+    ? { type: "http", url: spec.url, headers: bearer(spec.apiKey), tools }
+    : {
+        type: "local",
+        command: spec.command,
+        args: spec.args,
+        env: spec.env,
+        tools,
+      };
+}
+
+function bearer(apiKey: string): Record<string, string> {
+  return { Authorization: `Bearer ${apiKey}` };
+}
+
+/**
+ * Where a client finds the skills that make the tool surface usable.
+ *
+ * A client given the server and no skill has the tools and not the knowledge
+ * of when to use them, which is worse than having neither — an agent handed
+ * the whole surface picks the wrong tool. So the skill is part of being
+ * configured, not an extra, and a client with no way to receive one is
+ * reported as such rather than as a clean success.
+ *
+ * - `directory` — a personal skills directory this client reads. `connect`
+ *   installs the bundled skills there.
+ * - `plugin` — carried by the Claude Code plugin and versioned with it, so
+ *   nothing is installed separately.
+ * - `none` — the client has no per-machine skills surface at all. `step` is
+ *   what the user has to do themselves.
+ */
+export type SkillSurface =
+  | { kind: "directory"; path: string }
+  | { kind: "plugin" }
+  | { kind: "none"; step: string };
 
 export type ClientTarget = {
   id: string;
@@ -80,8 +177,17 @@ export type ClientTarget = {
   writer: Writer;
   /** Paths whose existence means this client is installed. */
   evidence: string[];
-  /** Whether this client reads portable skills from `~/.agents/skills`. */
-  readsSkills: boolean;
+  /** Where this client reads its skills from, and whether it can at all. */
+  skills: SkillSurface;
+  /**
+   * What makes a written config take effect in this client.
+   *
+   * A client reads its server list when it starts, so one configured while it
+   * is running still knows nothing about Brain. Per-client because some have a
+   * lighter action than a full restart, and naming the wrong one sends people
+   * looking for a menu they do not have.
+   */
+  restart: string;
   /**
    * The transports this client's config format can actually express.
    *
@@ -104,6 +210,99 @@ export type ClientTarget = {
   manual?: (spec: ServerSpec) => string;
   docs: string;
 };
+
+/**
+ * Copilot CLI's home directory.
+ *
+ * `COPILOT_HOME` moves it, and a machine that sets it keeps no config at the
+ * default path at all.
+ */
+function copilotHome(): string {
+  return process.env.COPILOT_HOME ?? join(homedir(), ".copilot");
+}
+
+/**
+ * Cline's MCP settings file, shared by every Cline surface.
+ *
+ * One path for the CLI, the VS Code extension and the JetBrains plugin,
+ * resolved from the home directory by Cline's own code — so it is the same
+ * shape on every platform and does not depend on which editor hosts the
+ * extension. Three env vars move it, narrowest first, and a machine that sets
+ * one keeps no settings at the default path at all.
+ *
+ * This is the settings file the CLI and the current extensions read. A Cline
+ * extension old enough to still read its editor's own storage directory is not
+ * configured by this.
+ */
+function clineSettingsPath(): string {
+  const fromPath = process.env.CLINE_MCP_SETTINGS_PATH;
+  if (fromPath) return fromPath;
+  const data =
+    process.env.CLINE_DATA_DIR ??
+    join(process.env.CLINE_DIR ?? join(homedir(), ".cline"), "data");
+  return join(data, "settings", "cline_mcp_settings.json");
+}
+
+/** Cline's home directory, which holds its settings and its skills. */
+function clineHome(): string {
+  return process.env.CLINE_DIR ?? join(homedir(), ".cline");
+}
+
+/**
+ * Zed's config directory, which is **not** the per-user application-support
+ * directory on any platform.
+ *
+ * On macOS Zed keeps settings under `~/.config` and its data under Application
+ * Support, so {@link appSupport} finds the wrong one; it also ignores
+ * `XDG_CONFIG_HOME` there, honouring it only on Linux. On Windows the directory
+ * is `Zed`, capitalised.
+ */
+function zedConfigDir(): string {
+  const home = homedir();
+  switch (platform()) {
+    case "win32":
+      return join(process.env.APPDATA ?? join(home, "AppData", "Roaming"), "Zed");
+    case "darwin":
+      return join(home, ".config", "zed");
+    default:
+      return join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "zed");
+  }
+}
+
+/**
+ * The cross-tool skills directory.
+ *
+ * Codex reads it as its USER scope; Cursor, Windsurf, Zed, Gemini CLI and Warp
+ * each document it as a personal location of their own. One authored copy of
+ * each skill reaches all of them.
+ */
+export function agentSkillsDir(): string {
+  return join(homedir(), ".agents", "skills");
+}
+
+/**
+ * Copilot's personal skills directory.
+ *
+ * The one location both Copilot surfaces read: VS Code's Copilot harness reads
+ * only this one, and Copilot CLI reads it too, so a skill here reaches both.
+ */
+export function copilotSkillsDir(): string {
+  return join(copilotHome(), "skills");
+}
+
+/** The distinct skills directories these clients read. */
+export function skillDirs(clients: ClientTarget[]): string[] {
+  return [
+    ...new Set(
+      clients.flatMap((c) => (c.skills.kind === "directory" ? [c.skills.path] : [])),
+    ),
+  ];
+}
+
+/** Every skills directory any known client reads, for a removal to sweep. */
+export function allSkillDirs(): string[] {
+  return skillDirs(targets());
+}
 
 /** The per-user application-support directory for this OS. */
 export function appSupport(): string {
@@ -135,8 +334,9 @@ export function targets(): ClientTarget[] {
       // The plugin, NOT `claude mcp add` — see the note at the top of this file.
       writer: { kind: "plugin", bin: "claude" },
       evidence: [join(home, ".claude"), join(home, ".claude.json")],
-      // The plugin carries its own skills; it does not read the shared path.
-      readsSkills: false,
+      // The plugin carries the skills, versioned with it.
+      skills: { kind: "plugin" },
+      restart: "restart Claude Code",
       // The plugin manifest expresses either, and HTTP is what it ships.
       transports: ["http", "stdio"],
       docs: "https://docs.claude.com/en/docs/claude-code/plugins",
@@ -149,7 +349,8 @@ export function targets(): ClientTarget[] {
       // file whose own CLI edits it correctly.
       writer: { kind: "cli", bin: "codex" },
       evidence: [join(home, ".codex")],
-      readsSkills: true,
+      skills: { kind: "directory", path: agentSkillsDir() },
+      restart: "start a new Codex session",
       // `codex mcp add --url` writes a streamable-HTTP server. Note that it
       // takes `--bearer-token-env-var`, never a literal token, so the remote
       // path here configures an env var rather than storing the key.
@@ -159,11 +360,40 @@ export function targets(): ClientTarget[] {
     {
       id: "cursor",
       label: "Cursor",
-      writer: { kind: "json", path: join(home, ".cursor", "mcp.json") },
+      writer: {
+        kind: "json",
+        path: join(home, ".cursor", "mcp.json"),
+        key: "mcpServers",
+        entry: plainEntry,
+      },
       evidence: [join(home, ".cursor")],
-      readsSkills: true,
+      skills: { kind: "directory", path: agentSkillsDir() },
+      restart: "restart Cursor",
       transports: ["http", "stdio"],
       docs: "https://cursor.com/docs/context/mcp",
+    },
+    {
+      id: "vscode",
+      label: "VS Code",
+      // `servers`, NOT `mcpServers`: VS Code is the one client here that reads
+      // a different key, and its own docs say so of the Copilot files that use
+      // the other one.
+      writer: {
+        kind: "json",
+        path: join(support, "Code", "User", "mcp.json"),
+        key: "servers",
+        entry: vscodeEntry,
+      },
+      // The user-profile file sits beside `settings.json` in the user data
+      // directory. A named profile keeps its own copy, which this does not
+      // write.
+      evidence: [join(support, "Code", "User")],
+      // Its Copilot harness reads only Copilot's own skills directory; the
+      // cross-tool path reaches VS Code's local sessions and not that harness.
+      skills: { kind: "directory", path: copilotSkillsDir() },
+      restart: "run `MCP: List Servers` and choose Restart on the brain server",
+      transports: ["http", "stdio"],
+      docs: "https://code.visualstudio.com/docs/agents/reference/mcp-configuration",
     },
     {
       id: "claude-desktop",
@@ -171,10 +401,17 @@ export function targets(): ClientTarget[] {
       writer: {
         kind: "json",
         path: join(support, "Claude", "claude_desktop_config.json"),
+        key: "mcpServers",
+        entry: plainEntry,
       },
       evidence: [join(support, "Claude")],
-      // No skills support: it is a chat client, not an agent harness.
-      readsSkills: false,
+      // Skills are uploaded to the app as an archive; it reads no directory on
+      // this machine, so there is nothing for an installer to write.
+      skills: {
+        kind: "none",
+        step: "add them in Settings → Capabilities, which takes a .zip of each skill directory",
+      },
+      restart: "quit Claude Desktop completely and reopen it",
       // stdio ONLY — see `transports` on ClientTarget. A `url` entry in
       // `claude_desktop_config.json` is not merely ignored; it has been
       // reported to take the user's other servers with it on restart.
@@ -191,11 +428,109 @@ export function targets(): ClientTarget[] {
       writer: {
         kind: "json",
         path: join(home, ".codeium", "windsurf", "mcp_config.json"),
+        key: "mcpServers",
+        entry: plainEntry,
       },
       evidence: [join(home, ".codeium", "windsurf")],
-      readsSkills: true,
+      skills: { kind: "directory", path: agentSkillsDir() },
+      restart: "restart Windsurf",
       transports: ["http", "stdio"],
       docs: "https://docs.windsurf.com/windsurf/cascade/mcp",
+    },
+    {
+      id: "zed",
+      label: "Zed",
+      // `context_servers`, and a remote server is a bare `url` with `headers`.
+      // Its settings file is JSONC and ships with a comment header, which is
+      // why the shared writer edits these files as text rather than
+      // reserialising them.
+      writer: {
+        kind: "json",
+        path: join(zedConfigDir(), "settings.json"),
+        key: "context_servers",
+        entry: plainEntry,
+      },
+      evidence: [zedConfigDir()],
+      skills: { kind: "directory", path: agentSkillsDir() },
+      // Zed documents no reload action for a settings edit. The MCP Servers
+      // page is where a configured server shows up, and its indicator dot is
+      // the documented way to see whether this one is running.
+      restart:
+        "open Settings → AI → MCP Servers and look for a green dot beside brain; restart Zed if it is not there",
+      // Its HTTP transport POSTs to the endpoint accepting both JSON and an
+      // event stream, and carries `Mcp-Session-Id` — streamable HTTP, which is
+      // what Brain's hosted server speaks. A bare `url` with no `Authorization`
+      // header starts an OAuth flow instead, so the header is always written.
+      transports: ["http", "stdio"],
+      docs: "https://zed.dev/docs/ai/mcp",
+    },
+    {
+      id: "cline",
+      label: "Cline",
+      // `streamableHttp`, not `http` — see {@link clineEntry}.
+      writer: {
+        kind: "json",
+        path: clineSettingsPath(),
+        key: "mcpServers",
+        entry: clineEntry,
+      },
+      evidence: [clineHome()],
+      // It reads the cross-tool directory as its own global location, and
+      // reaches skills there only once Settings → Features → Enable Skills is
+      // on.
+      skills: { kind: "directory", path: agentSkillsDir() },
+      restart: "restart the brain server from Cline's MCP Servers tab",
+      transports: ["http", "stdio"],
+      docs: "https://docs.cline.bot/mcp/configuring-mcp-servers",
+    },
+    {
+      id: "gemini-cli",
+      label: "Gemini CLI",
+      // `httpUrl`, not `url` — see {@link geminiEntry}.
+      writer: {
+        kind: "json",
+        path: join(home, ".gemini", "settings.json"),
+        key: "mcpServers",
+        entry: geminiEntry,
+      },
+      // The settings file rather than the directory: `~/.gemini` is shared
+      // with other Google tools, and its presence does not mean this CLI is
+      // installed.
+      evidence: [join(home, ".gemini", "settings.json")],
+      skills: { kind: "directory", path: agentSkillsDir() },
+      restart: "start a new Gemini CLI session",
+      transports: ["http", "stdio"],
+      docs: "https://google-gemini.github.io/gemini-cli/docs/tools/mcp-server.html",
+    },
+    {
+      id: "copilot-cli",
+      label: "Copilot CLI",
+      writer: {
+        kind: "json",
+        path: join(copilotHome(), "mcp-config.json"),
+        key: "mcpServers",
+        entry: copilotEntry,
+      },
+      evidence: [copilotHome()],
+      skills: { kind: "directory", path: copilotSkillsDir() },
+      restart: "start a new Copilot CLI session",
+      transports: ["http", "stdio"],
+      docs: "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers",
+    },
+    {
+      id: "warp",
+      label: "Warp",
+      writer: {
+        kind: "json",
+        path: join(home, ".warp", ".mcp.json"),
+        key: "mcpServers",
+        entry: plainEntry,
+      },
+      evidence: [join(home, ".warp")],
+      skills: { kind: "directory", path: agentSkillsDir() },
+      restart: "restart Warp",
+      transports: ["http", "stdio"],
+      docs: "https://docs.warp.dev/agents/capabilities/mcp",
     },
   ];
 }

@@ -2,9 +2,18 @@
  * Detecting and configuring each client.
  */
 
-import { existsSync } from "node:fs";
-import { WriteError, mergeServer, readServer, removeServer } from "./json.js";
-import type { ServerEntry } from "./json.js";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  WriteError,
+  bearerOf,
+  isRemote,
+  mergeServer,
+  readServer,
+  removeServer,
+} from "./json.js";
+import type { ConfigFile, ServerEntry } from "./json.js";
 import {
   type RunResult,
   available,
@@ -66,6 +75,50 @@ const KEY_PREFIX = "brain_";
 /** The Claude Code marketplace and plugin this installs. */
 export const MARKETPLACE = "arc-labs";
 export const MARKETPLACE_SOURCE = "arc-labs-ai/brain-kit";
+
+/**
+ * This package's own checkout, or `undefined` when it cannot be established.
+ *
+ * A marketplace added from a FOLDER reports an absolute path, which never
+ * equals `owner/repo` — so a developer working on brain-kit saw their own
+ * checkout reported as a stranger's marketplace and the install refused. The
+ * path they were refused over was this very package. Walks up from the
+ * compiled file looking for our own `package.json` rather than counting `..`
+ * segments, which is a different number in `src/` and in `dist/`.
+ */
+function ownCheckout(): string | undefined {
+  try {
+    let dir = dirname(fileURLToPath(import.meta.url));
+    for (let up = 0; up < 6; up++) {
+      const manifest = join(dir, "package.json");
+      if (existsSync(manifest)) {
+        const name = (JSON.parse(readFileSync(manifest, "utf8")) as { name?: unknown })
+          .name;
+        if (name === "@brain-db/cli") return realpathSync(dir);
+      }
+      const parent = resolve(dir, "..");
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    // Unreadable manifest, a symlink that does not resolve, a bundled build
+    // with no package.json beside it. Not knowing is the safe answer: the
+    // caller then treats a folder marketplace as foreign, which refuses
+    // rather than removes.
+  }
+  return undefined;
+}
+
+/** Whether a marketplace path is this same checkout, by identity not prefix. */
+function isOwnCheckout(where: string): boolean {
+  const own = ownCheckout();
+  if (!own) return false;
+  try {
+    return realpathSync(where) === own;
+  } catch {
+    return false;
+  }
+}
 export const PLUGIN = "brain";
 
 export type Outcome = {
@@ -120,7 +173,7 @@ export function install(
   }
   switch (writer.kind) {
     case "json":
-      return viaJson(target, writer.path, spec);
+      return viaJson(target, writer, spec);
     case "cli":
       return viaCli(target, writer.bin, spec);
     case "plugin":
@@ -128,20 +181,24 @@ export function install(
   }
 }
 
-/** Merge the server into a JSON config. */
-function viaJson(target: ClientTarget, path: string, spec: ServerSpec): Outcome {
+/** Merge the server into a JSON config, in that client's own spelling. */
+function viaJson(
+  target: ClientTarget,
+  writer: ConfigFile & { entry: (spec: ServerSpec) => ServerEntry },
+  spec: ServerSpec,
+): Outcome {
   try {
-    const result = mergeServer(
-      path,
-      spec.name,
-      spec.transport === "http"
-        ? { url: spec.url, headers: { Authorization: `Bearer ${spec.apiKey}` } }
-        : { command: spec.command, args: spec.args, env: spec.env },
-    );
+    const result = mergeServer(writer, spec.name, writer.entry(spec));
     return {
       client: target,
       status: "configured",
-      detail: `${result.replaced ? "updated" : "added"} ${result.path}`,
+      // The transport is named per client, not only once for the run. A client
+      // on the local stdio path pays a cold `npx` on every start and runs
+      // whatever build that machine last fetched, and that is worth seeing on
+      // the line that says it worked.
+      detail: `${result.replaced ? "updated" : "added"} ${result.path} — ${
+        spec.transport === "http" ? "remote over HTTP" : "local stdio"
+      }`,
     };
   } catch (err) {
     return {
@@ -441,16 +498,23 @@ function isOurs(entry: ListedServer | undefined, spec: ServerSpec): boolean {
  * `marketplace list --json` answers the question directly.
  */
 function ensureMarketplace(bin: string): string | undefined {
-  const registered = findMarketplace(bin, MARKETPLACE).kind;
+  // One lookup: each call shells out to the CLI, and the refusal below needs
+  // the same answer's `where`.
+  const state = findMarketplace(bin, MARKETPLACE);
 
-  if (registered === "ours") return undefined;
+  if (state.kind === "ours") return undefined;
 
-  if (registered === "foreign") {
+  if (state.kind === "foreign") {
     // Registered, but from somewhere else — a local checkout, or an older
     // source. Re-pointing means `marketplace remove`, which UNINSTALLS the
     // plugins from it and deletes their secrets. That is not a call to make
     // silently on somebody's behalf.
-    return `a marketplace called "${MARKETPLACE}" is already registered from somewhere else. Re-pointing it would uninstall its plugins and delete their stored options, so it is left alone — remove it yourself if you want ${MARKETPLACE_SOURCE}.`;
+    /* NAME WHERE IT POINTS. `MarketplaceState.where` is carried for exactly
+       this sentence and was then dropped from it: "somewhere else" tells the
+       reader nothing they can act on, and the thing they need is the path or
+       repo now holding the name. */
+    const origin = state.where ? `from ${state.where}` : "from an unknown source";
+    return `a marketplace called "${MARKETPLACE}" is already registered ${origin}. Re-pointing it would uninstall its plugins and delete their stored options, so it is left alone — remove it yourself (\`${bin} plugin marketplace remove ${MARKETPLACE}\`) if you want ${MARKETPLACE_SOURCE}.`;
   }
 
   const added = run(bin, ["plugin", "marketplace", "add", MARKETPLACE_SOURCE], {
@@ -506,7 +570,18 @@ function findMarketplace(bin: string, name: string): MarketplaceState {
   // `marketplace remove` uninstalls every plugin from it and deletes their
   // stored options, so a wrong "ours" is destructive and a wrong "foreign" is
   // one line of output asking them to remove it themselves.
-  return { kind: where === MARKETPLACE_SOURCE ? "ours" : "foreign", where };
+  if (where === MARKETPLACE_SOURCE) return { kind: "ours", where };
+  /* A FOLDER MARKETPLACE POINTING AT THIS CHECKOUT IS NOT A STRANGER'S. It is
+     the package currently running, so its plugin is the one we would install
+     and there is nothing to re-point: `ensureMarketplace` can return clean and
+     the install proceeds. Compared by resolved path identity, never by prefix
+     — a sibling directory whose name merely starts the same is somebody
+     else's, and the cost of a wrong "ours" is `marketplace remove`
+     uninstalling their plugins. */
+  if (where !== undefined && isOwnCheckout(where)) {
+    return { kind: "ours", where };
+  }
+  return { kind: "foreign", where };
 }
 
 /** Where the Claude Code marketplace we install from currently points. */
@@ -523,7 +598,7 @@ export function inspect(
   switch (writer.kind) {
     case "json":
       return {
-        configured: readServer(writer.path, name) !== undefined,
+        configured: readServer(writer, name) !== undefined,
         where: writer.path,
       };
     case "cli": {
@@ -575,10 +650,7 @@ export type Removal = {
  * - A **local** entry is ours when it runs our package.
  */
 export function ownsEntry(entry: ServerEntry): boolean {
-  if ("url" in entry) {
-    const bearer = (entry.headers?.Authorization ?? "").replace(/^Bearer\s+/i, "").trim();
-    return bearer.startsWith(KEY_PREFIX);
-  }
+  if (isRemote(entry)) return bearerOf(entry).startsWith(KEY_PREFIX);
   return [entry.command, ...(entry.args ?? [])].join(" ").includes(SERVER_PACKAGE);
 }
 
@@ -587,7 +659,7 @@ export function uninstall(target: ClientTarget, dryRun: boolean): Removal {
   const writer = target.writer;
   switch (writer.kind) {
     case "json":
-      return fromJson(target, writer.path, dryRun);
+      return fromJson(target, writer, dryRun);
     case "cli":
       return fromCli(target, writer.bin, dryRun);
     case "plugin":
@@ -596,8 +668,9 @@ export function uninstall(target: ClientTarget, dryRun: boolean): Removal {
 }
 
 /** Take our entry out of a JSON config, leaving everything else in it. */
-function fromJson(target: ClientTarget, path: string, dryRun: boolean): Removal {
-  const entry = readServer(path, SERVER_NAME);
+function fromJson(target: ClientTarget, file: ConfigFile, dryRun: boolean): Removal {
+  const { path } = file;
+  const entry = readServer(file, SERVER_NAME);
   if (!entry) {
     return {
       client: target,
@@ -620,7 +693,7 @@ function fromJson(target: ClientTarget, path: string, dryRun: boolean): Removal 
     };
   }
   try {
-    return removeServer(path, SERVER_NAME)
+    return removeServer(file, SERVER_NAME)
       ? { client: target, status: "removed", detail: path }
       : { client: target, status: "absent", detail: `nothing to remove in ${path}` };
   } catch (err) {

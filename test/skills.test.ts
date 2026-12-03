@@ -11,7 +11,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { skillDrift } from "../src/clients/skills.js";
+import {
+  bundledSkillsDir,
+  installSkills,
+  installedSkills,
+  removeSkills,
+  skillDrift,
+} from "../src/clients/skills.js";
 
 /**
  * The shipped skills, checked against the Agent Skills spec and against each
@@ -206,7 +212,7 @@ describe("skill drift", () => {
         "plugin copy",
       );
 
-      const drift = skillDrift({ bundled, portable, pluginCache });
+      const drift = skillDrift({ bundled, portable: [portable], pluginCache });
       expect(drift.map(({ name }) => name)).toEqual(["different"]);
       expect(drift[0]?.locations).toEqual([
         join(bundled, "different", "SKILL.md"),
@@ -214,7 +220,7 @@ describe("skill drift", () => {
         join(pluginCache, "0.1.1", "skills", "different", "SKILL.md"),
       ]);
       expect(
-        skillDrift({ bundled, portable, pluginCache: join(root, "absent") }),
+        skillDrift({ bundled, portable: [portable], pluginCache: join(root, "absent") }),
       ).toEqual([
         {
           name: "different",
@@ -227,5 +233,93 @@ describe("skill drift", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+/**
+ * The clients do not share one skills directory, so a run writes to several.
+ *
+ * Every directory has to get the same bytes. Two copies that disagree give two
+ * clients on one machine different answers for the same tools, and the only
+ * symptom is the agent behaving differently depending on which client asked.
+ */
+describe("installing into more than one directory", () => {
+  const dirs = () => [
+    mkdtempSync(join(tmpdir(), "brain-skills-a-")),
+    mkdtempSync(join(tmpdir(), "brain-skills-b-")),
+  ];
+
+  it("puts every skill in every directory it is given", () => {
+    const [a, b] = dirs();
+    if (!a || !b) throw new Error("unreachable");
+    const shipped = readdirSync(bundledSkillsDir()).filter((name) =>
+      existsSync(join(bundledSkillsDir(), name, "SKILL.md")),
+    );
+    expect(shipped.length).toBeGreaterThan(0);
+
+    installSkills(false, [a, b]);
+    expect(installedSkills(a).sort()).toEqual(shipped.sort());
+    expect(installedSkills(b).sort()).toEqual(shipped.sort());
+  });
+
+  it("puts identical bytes in each one", () => {
+    const [a, b] = dirs();
+    if (!a || !b) throw new Error("unreachable");
+    installSkills(false, [a, b]);
+    const drift = skillDrift({ portable: [a, b], pluginCache: join(a, "absent") });
+    expect(drift).toEqual([]);
+    for (const name of installedSkills(a)) {
+      expect(readFileSync(join(a, name, "SKILL.md"), "utf8")).toBe(
+        readFileSync(join(b, name, "SKILL.md"), "utf8"),
+      );
+    }
+  });
+
+  it("reports a drifted copy in any of them", () => {
+    const [a, b] = dirs();
+    if (!a || !b) throw new Error("unreachable");
+    installSkills(false, [a, b]);
+    const name = installedSkills(b)[0];
+    if (!name) throw new Error("nothing installed");
+    writeFileSync(join(b, name, "SKILL.md"), "a different instruction", "utf8");
+
+    const drift = skillDrift({ portable: [a, b], pluginCache: join(a, "absent") });
+    expect(drift.map((d) => d.name)).toEqual([name]);
+    expect(drift[0]?.locations).toContain(join(b, name, "SKILL.md"));
+  });
+
+  it("writes nothing on a dry run, in any of them", () => {
+    const [a, b] = dirs();
+    if (!a || !b) throw new Error("unreachable");
+    installSkills(true, [a, b]);
+    expect(installedSkills(a)).toEqual([]);
+    expect(installedSkills(b)).toEqual([]);
+  });
+
+  it("takes its own copies out of every directory", () => {
+    const [a, b] = dirs();
+    if (!a || !b) throw new Error("unreachable");
+    installSkills(false, [a, b]);
+    removeSkills(false, [a, b]);
+    expect(installedSkills(a)).toEqual([]);
+    expect(installedSkills(b)).toEqual([]);
+  });
+
+  /** Theirs wins, in each directory independently. */
+  it("leaves a skill somebody wrote themselves alone", () => {
+    const [a] = dirs();
+    if (!a) throw new Error("unreachable");
+    const shipped = readdirSync(bundledSkillsDir()).find((name) =>
+      existsSync(join(bundledSkillsDir(), name, "SKILL.md")),
+    );
+    if (!shipped) throw new Error("nothing shipped");
+    mkdirSync(join(a, shipped), { recursive: true });
+    writeFileSync(join(a, shipped, "SKILL.md"), "mine", "utf8");
+
+    installSkills(false, [a]);
+    expect(readFileSync(join(a, shipped, "SKILL.md"), "utf8")).toBe("mine");
+
+    expect(removeSkills(false, [a]).map((r) => r.name)).not.toContain(shipped);
+    expect(readFileSync(join(a, shipped, "SKILL.md"), "utf8")).toBe("mine");
   });
 });

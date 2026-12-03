@@ -77,12 +77,13 @@ two kinds. Entity types cannot be dropped.
 Before dropping, consider what is already written against it. The declaration
 goes; the rows that used it do not come back.
 
-`drop_schema_type` works with the **bare name**, such as `works_at`, even
-though its parameter description shows `namespace:name`. Passing
-`acme:works_at` returns a success-shaped payload with
-`dropped: false` and removes nothing. Check `dropped`; `false` also means an
-unknown name, so it does not distinguish a wrong spelling from nothing to
-drop.
+`drop_schema_type` accepts the **bare name**, such as `works_at`, or the
+**own-namespace-qualified name**, such as `acme:works_at` when your namespace
+is `acme`. Both resolve to the same local declaration and hash to the same
+idempotent request. A foreign namespace prefix or more than one `:` is
+refused with an invalid-request error. Check `dropped`: `false` means the
+name was not declared, or the drop failed validation; inspect
+`validation_errors` for the latter.
 
 `replace_schema` replaces the whole document and drops every declared row in
 scope that the new document leaves out. It requires

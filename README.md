@@ -23,7 +23,8 @@ date, and a fix reaches you without a reinstall.
 
   backend    https://api.stg.arc-labs.ai
   machine    your-laptop
-  clients    Claude Code, Codex CLI, Cursor, Claude Desktop
+  clients    Claude Code, Codex CLI, Cursor, VS Code, Claude Desktop,
+             Gemini CLI, Copilot CLI
 
   approve
     Your browser will ask you to confirm the code below. Approving creates
@@ -40,22 +41,36 @@ date, and a fix reaches you without a reinstall.
   granted
   namespace  acme / default
   key        brain_live_…  (not shown)
-  server     https://mcp.stg.arc-labs.ai/mcp
+  server     https://mcp.stg.arc-labs.ai/mcp — remote, over Streamable HTTP
 
   configured
     ✓ Claude Code       plugin brain installed, key in your keychain
     ✓ Codex CLI         via `codex mcp add --url` — reads the key from $BRAIN_API_KEY
-    ✓ Cursor            added ~/.cursor/mcp.json
+    ✓ Cursor            added ~/.cursor/mcp.json — remote over HTTP
+    ✓ VS Code           added …/Code/User/mcp.json — remote over HTTP
     – Claude Desktop    cannot be configured for http from a config file —
                         add it in Settings → Connectors → Add custom connector
+    ✓ Gemini CLI        added ~/.gemini/settings.json — remote over HTTP
+    ✓ Copilot CLI       added ~/.copilot/mcp-config.json — remote over HTTP
     ✓ skill: brain-memory  ~/.agents/skills/brain-memory
+    ✓ skill: brain-memory  ~/.copilot/skills/brain-memory
+    ! Claude Desktop    has the tools and no skill — add them in Settings →
+                        Capabilities, which takes a .zip of each skill directory
 
   next
-    Restart Claude Code and Codex CLI and Cursor.
+    Pick up the new server:
+      Claude Code — restart Claude Code
+      Codex CLI — start a new Codex session
+      Cursor — restart Cursor
+      VS Code — run `MCP: List Servers` and choose Restart on the brain server
+      Gemini CLI — start a new Gemini CLI session
+      Copilot CLI — start a new Copilot CLI session
 
-    Codex CLI reads the key from your environment, so add this to your
-    shell profile:
+    Codex CLI stores only the NAME of the variable to read the key from — its
+    own CLI takes no literal token — so until this is exported it is
+    configured and cannot authenticate:
       export BRAIN_API_KEY=brain_live_…
+      Put that in your shell profile, then open a new shell.
 
     Then ask your agent:
       "remember that I prefer pnpm over npm"
@@ -88,7 +103,12 @@ are invisible until something quietly fails:
 |---|---|
 | Claude Code | The **plugin**, which carries the server *and* the skills. The key goes in your OS keychain. |
 | Codex CLI | `codex mcp add --url`. It stores only the **name** of an env var to read the token from, never the token — so you must export `BRAIN_API_KEY`. |
-| Cursor, Windsurf | `{ "url": …, "headers": { "Authorization": … } }`, written `0600`. |
+| Cursor, Windsurf, Warp | `{ "url": …, "headers": { "Authorization": … } }` under `mcpServers`, written `0600`. |
+| Zed | The same shape, under **`context_servers`**. Its `settings.json` is JSONC and ships with a comment header, so it is edited as text, not reserialised. |
+| Cline | `{ "type": "streamableHttp", "url": …, "headers": … }`. Omit `type` and Cline picks its **legacy SSE** transport, which Brain does not speak. |
+| VS Code | `{ "type": "http", "url": …, "headers": … }` under **`servers`** — the one client here that does not read `mcpServers`. |
+| Gemini CLI | `{ "httpUrl": …, "headers": … }`. Its `url` is the **SSE** endpoint, so the endpoint belongs in `httpUrl` and nowhere else. |
+| Copilot CLI | `{ "type": "http", "url": …, "headers": …, "tools": ["*"] }`. `tools` names which tools are enabled; `*` is all of them. |
 | Claude Desktop | **Not automatic.** Its config file takes stdio servers only, and a `url` entry there has been reported to make it rewrite the file and drop every other server on restart. The installer skips it and prints the Connectors step instead. |
 
 ## The code, and why you are asked for it
@@ -122,6 +142,12 @@ against them, and counts the tools that come back**:
     ✓ Claude Code        plugin brain@arc-labs
     ✓ Codex CLI          `codex mcp list`
     – Cursor             not installed on this machine
+    ✓ VS Code            …/Code/User/mcp.json
+
+  skills
+    ✓ Codex CLI          brain-memory, … in ~/.agents/skills
+    ! VS Code            nothing in ~/.copilot/skills — tools without the
+                         knowledge of when to use them
 
   server
     ✓ handshake          brain-mcp 0.3.2 answered with 49 tools — https://mcp.stg.arc-labs.ai/mcp
@@ -217,7 +243,7 @@ shared skills for whatever else reads them.
 |---|---|
 | `--backend <url>` | A different Brain, e.g. `http://localhost:8080` for a local brain-edge |
 | `--mcp-url <url>` | The MCP endpoint to point clients at. Unset means "whatever the deployment that issued the key hands out", which is the answer that cannot be wrong |
-| `--client <id>` | Only this client: `claude-code`, `codex`, `cursor`, `claude-desktop`, `windsurf`. Repeatable, and it configures the client whether or not it was detected |
+| `--client <id>` | Only this client: `claude-code`, `codex`, `cursor`, `vscode`, `claude-desktop`, `windsurf`, `zed`, `cline`, `gemini-cli`, `copilot-cli`, `warp`. Repeatable, and it configures the client whether or not it was detected |
 | `--key <key>` | Skip the browser and use this key. For CI and headless machines — it asks the backend whose key it is, so a revoked one fails before anything on the machine is touched |
 | `--namespace <name>` | Label the install with this namespace instead of asking. For a machine that cannot reach the backend at all |
 | `--machine <name>` | What to call this machine on the approval screen |
@@ -286,8 +312,14 @@ same `skills/`, never another copy of the skills.
 | Claude Code | the **plugin** — carries the server, the skill, and the key in your OS keychain | bundled with the plugin | `claude plugin uninstall brain@arc-labs`, then the `arc-labs` marketplace once nothing else is installed from it |
 | Codex CLI | `codex mcp add` (it owns its TOML) | `~/.agents/skills` | `codex mcp remove brain` |
 | Cursor | `~/.cursor/mcp.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
-| Claude Desktop | `…/claude_desktop_config.json` | — | the `brain` entry, if it runs `@brain-db/mcp` |
+| VS Code | `…/Code/User/mcp.json`, under `servers` | `~/.copilot/skills` | the `brain` entry, if its bearer is a Brain key |
+| Claude Desktop | `…/claude_desktop_config.json` | **none on this machine** — Settings → Capabilities takes a `.zip` | the `brain` entry, if it runs `@brain-db/mcp` |
 | Windsurf | `~/.codeium/windsurf/mcp_config.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
+| Zed | `~/.config/zed/settings.json` (`%APPDATA%\Zed\` on Windows), under `context_servers` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
+| Cline | `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_MCP_SETTINGS_PATH`, `$CLINE_DATA_DIR` and `$CLINE_DIR` move it) | `~/.agents/skills`, once Settings → Features → Enable Skills is on | the `brain` entry, if its bearer is a Brain key |
+| Gemini CLI | `~/.gemini/settings.json`, endpoint under `httpUrl` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
+| Copilot CLI | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` moves it) | `~/.copilot/skills` | the `brain` entry, if its bearer is a Brain key |
+| Warp | `~/.warp/.mcp.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
 
 Claude Code is the asymmetric one, and deliberately: a user-scoped MCP server
 shadows a plugin's server of the same name, so writing one beside the plugin
@@ -295,15 +327,33 @@ would break the thing we just installed. If an older install left such a
 server behind, this removes it — but only when it matches *our* signature. A
 `brain` server somebody else configured is reported, never deleted.
 
-Skills go to `~/.agents/skills`, which Codex reads as its USER tier and Cursor,
-Copilot and Gemini CLI read too. One authored copy reaches all of them. A skill
-already there that this tool did not install is left alone.
+Skills go to the directories the clients found on this machine actually read.
+In practice that is two: `~/.agents/skills`, which Codex reads as its USER
+scope and Cursor, Windsurf, Zed, Cline, Gemini CLI and Warp each document as a
+personal location; and `~/.copilot/skills`, the only personal directory VS Code's
+Copilot harness reads, which Copilot CLI reads too. Both get identical bytes —
+two copies that disagree would give two clients on one machine different
+answers for the same tools, which is what `doctor` checks for. A skill already
+there that this tool did not install is left alone.
+
+Claude Desktop reads no skills directory on this machine: its skills are
+uploaded to the app as a `.zip`. `connect` and `doctor` both say so rather than
+reporting a clean success, because a client with the tools and no skill has the
+whole surface and no idea which tool answers the question.
 
 Every JSON file is merged, not replaced: existing servers are preserved, a
 backup is written to `<file>.brain-backup` before the first change, the write
 is atomic, and a file that cannot be parsed is **refused** rather than
-overwritten — a trailing comma in your config is not permission to delete the
+overwritten — a syntax error in your config is not permission to delete the
 rest of it.
+
+These files are JSONC, and a merge is a text edit to one property rather than a
+rewrite of the document. Your comments, trailing commas, key order,
+indentation, line endings and every unrelated setting come out exactly as they
+went in, down to a neighbouring server you wrote on a single line. Zed ships
+`settings.json` with a comment header and an editor's whole configuration lives
+in that one file, so this is the guarantee the writer is built around rather
+than a nicety.
 
 ## License
 

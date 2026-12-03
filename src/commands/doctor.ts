@@ -28,11 +28,14 @@
 import { spawn } from "node:child_process";
 import {
   SERVER_NAME,
+  allSkillDirs,
+  bearerOf,
   detect,
+  endpointOf,
   inspect,
   installedSkills,
+  isRemote,
   readServer,
-  skillsDir,
   targets,
 } from "../clients/index.js";
 import { serverPackageSpec } from "../clients/install.js";
@@ -83,17 +86,41 @@ export async function doctor(options: DoctorOptions): Promise<number> {
   }
 
   // ── Skills ────────────────────────────────────────────────────────────────
+  //
+  // Reported per directory, because the clients do not share one. A machine
+  // can have every skill a Codex session reads and none that VS Code's Copilot
+  // harness reads, and one combined count would call that healthy.
   section("skills");
-  const skills = installedSkills();
-  const drift = skillDrift();
-  if (skills.length === 0) {
-    item(
-      "warn",
-      "portable",
-      `none in ${skillsDir()} — tools without the knowledge of when to use them`,
+  const dirs = allSkillDirs();
+  const drift = skillDrift({ portable: dirs });
+  let anySkills = false;
+  for (const dir of dirs) {
+    const readers = targets().filter(
+      (t) => t.skills.kind === "directory" && t.skills.path === dir && detect(t),
     );
-  } else if (drift.length === 0) {
-    item("ok", skills.join(", "), `${skillsDir()} — all delivered copies agree`);
+    if (readers.length === 0) continue;
+    const installed = installedSkills(dir);
+    const who = readers.map((t) => t.label).join(", ");
+    if (installed.length === 0) {
+      item(
+        "warn",
+        who,
+        `nothing in ${dir} — tools without the knowledge of when to use them`,
+      );
+      continue;
+    }
+    anySkills = true;
+    if (drift.length === 0) {
+      item("ok", who, `${installed.join(", ")} in ${dir}`);
+    }
+  }
+
+  // A client that reads no skills directory at all. It has the tools and not
+  // the knowledge of when to use them, and no amount of writing files fixes
+  // it, so it is reported every run rather than once at install.
+  for (const target of targets()) {
+    if (target.skills.kind !== "none" || !detect(target)) continue;
+    item("warn", target.label, `has the tools and no skill — ${target.skills.step}`);
   }
   if (drift.length > 0) {
     item(
@@ -151,7 +178,7 @@ export async function doctor(options: DoctorOptions): Promise<number> {
   } else {
     steps.push("Working. Every client on this machine is set up.");
   }
-  if (skills.length === 0) {
+  if (!anySkills) {
     steps.push(dim("No skills installed — run brain connect to add them."));
   }
   nextSteps("verdict", steps);
@@ -222,12 +249,12 @@ function resolveCredential(options: DoctorOptions): Credential | undefined {
 function discover(): Credential | undefined {
   for (const target of targets()) {
     if (target.writer.kind !== "json") continue;
-    const entry = readServer(target.writer.path, SERVER_NAME);
+    const entry = readServer(target.writer, SERVER_NAME);
     if (!entry) continue;
-    if ("url" in entry) {
-      const header = entry.headers?.Authorization ?? "";
-      const bearer = header.replace(/^Bearer\s+/i, "").trim();
-      if (bearer) return { kind: "remote", apiKey: bearer, url: entry.url };
+    if (isRemote(entry)) {
+      const bearer = bearerOf(entry);
+      const url = endpointOf(entry);
+      if (bearer && url) return { kind: "remote", apiKey: bearer, url };
       continue;
     }
     const key = entry.env?.BRAIN_MCP_API_KEY;

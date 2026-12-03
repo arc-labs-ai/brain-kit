@@ -9,13 +9,18 @@
  */
 
 export {
+  agentSkillsDir,
+  allSkillDirs,
   appSupport,
   type ClientTarget,
+  copilotSkillsDir,
   knownIds,
   type Refusal,
   type RemoteSpec,
   resolveClients,
   type ServerSpec,
+  skillDirs,
+  type SkillSurface,
   type StdioSpec,
   targetById,
   targets,
@@ -45,8 +50,14 @@ export {
 
 export {
   backupPath,
+  bearerOf,
+  type ConfigFile,
+  endpointOf,
+  isRemote,
+  type LocalEntry,
   mergeServer,
   readServer,
+  type RemoteEntry,
   removeServer,
   type ServerEntry,
   WriteError,
@@ -69,5 +80,4 @@ export {
   removeSkills,
   type SkillResult,
   skillName,
-  skillsDir,
 } from "./skills.js";

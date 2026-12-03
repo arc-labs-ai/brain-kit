@@ -34,6 +34,7 @@ import {
   installSkills,
   knownIds,
   resolveClients,
+  skillDirs,
 } from "../clients/index.js";
 import { serverPackageSpec } from "../clients/install.js";
 import {
@@ -70,7 +71,17 @@ export const DEFAULT_BACKEND = "https://api.stg.arc-labs.ai";
  * knows where its MCP server lives — and a CLI that preferred this constant
  * would quietly point a self-hosted user's editors at Arc Labs' staging.
  */
-export const DEFAULT_MCP = "https://mcp.stg.arc-labs.ai/mcp";
+/* THERE IS NO COMPILED-IN MCP ENDPOINT, and that is the architecture.
+   One URL is supplied — the backend — and the deployment at it answers for
+   everything else about itself, over `GET /v1/connect/config`. A constant
+   here would be a SECOND copy of a value this package does not own: it has to
+   track a deployment it cannot see, and when the two disagree the install
+   still reports success, having pointed the machine's editors at somebody
+   else's server. That is not hypothetical — it is what shipped, and what the
+   `--backend` flag made reachable the moment anyone self-hosted.
+
+   `DEFAULT_BACKEND` stays because it is the one value a bootstrap genuinely
+   cannot discover: you must know where to dial before anything can answer. */
 
 export type ConnectOptions = {
   backendUrl: string;
@@ -152,8 +163,14 @@ export async function connect(options: ConnectOptions): Promise<number> {
   field(
     "server",
     spec.transport === "http"
-      ? spec.url
-      : dim(`local — ${SERVER_PACKAGE} on this machine`),
+      ? `${spec.url} ${dim("— remote, over Streamable HTTP")}`
+      : dim(
+          `local — every client runs ${SERVER_PACKAGE} on this machine, because ${
+            options.selfHost
+              ? "--self-host asked for it"
+              : "the deployment that issued this key hosts no MCP server"
+          }`,
+        ),
   );
 
   section(options.dryRun ? "would configure" : "configured");
@@ -162,17 +179,25 @@ export async function connect(options: ConnectOptions): Promise<number> {
     item(markOf(outcome.status), outcome.client.label, outcome.detail);
   }
 
-  // Skills last, and only when a client that reads them was configured.
-  // Dropping files into a shared directory for a machine with nothing to read
-  // them is litter.
-  if (present.some((t) => t.readsSkills)) {
-    for (const skill of installSkills(options.dryRun)) {
+  // Skills last, into the directories the clients found here actually read.
+  // Dropping files into a directory nothing on this machine reads is litter.
+  const dirs = skillDirs(present);
+  if (dirs.length > 0) {
+    for (const skill of installSkills(options.dryRun, dirs)) {
       item(
         skill.status === "failed" ? "fail" : skill.status === "skipped" ? "skip" : "ok",
         `skill: ${skill.name}`,
         skill.detail,
       );
     }
+  }
+
+  // A client with the tools and no skill is the one state this installer
+  // cannot fix for the user, so it is named rather than left to look like a
+  // clean success.
+  for (const client of present) {
+    if (client.skills.kind !== "none") continue;
+    item("warn", client.label, `has the tools and no skill — ${client.skills.step}`);
   }
 
   const failed = outcomes.filter((o) => o.status === "failed");
@@ -185,10 +210,14 @@ export async function connect(options: ConnectOptions): Promise<number> {
 
   if (configured.length > 0) {
     // The restart is the step people miss, so it is first and it names the
-    // clients rather than saying "your clients" — an MCP server is read at
-    // start-up, so a configured client that is already running still knows
-    // nothing about Brain.
-    const steps = [`Restart ${configured.map((o) => o.client.label).join(" and ")}.`];
+    // action for each client rather than saying "restart your clients" — a
+    // server list is read at start-up, so a configured client that is already
+    // running still knows nothing about Brain, and some of them pick the
+    // change up with less than a restart.
+    const steps = ["Pick up the new server:"];
+    for (const outcome of configured) {
+      steps.push(dim(`  ${outcome.client.label} — ${outcome.client.restart}`));
+    }
 
     // Some clients store only the NAME of an environment variable to read the
     // bearer token from, never the token — Codex is one. Their config is
@@ -199,8 +228,9 @@ export async function connect(options: ConnectOptions): Promise<number> {
     if (needsExport.length > 0 && spec.transport === "http") {
       steps.push(
         "",
-        `${needsExport.map((o) => o.client.label).join(" and ")} read${needsExport.length === 1 ? "s" : ""} the key from your environment, so add this to your shell profile:`,
+        `${needsExport.map((o) => o.client.label).join(" and ")} store${needsExport.length === 1 ? "s" : ""} only the NAME of the variable to read the key from — its own CLI takes no literal token — so until this is exported ${needsExport.length === 1 ? "it is" : "they are"} configured and cannot authenticate:`,
         dim(`  export ${BEARER_ENV_VAR}=${spec.apiKey}`),
+        dim("  Put that in your shell profile, then open a new shell."),
       );
     }
 
@@ -412,14 +442,29 @@ export function specFor(grant: Grant, options: ConnectOptions): ServerSpec {
  */
 async function directGrant(options: ConnectOptions): Promise<Grant | number> {
   const apiKey = options.apiKey ?? "";
+  /* ASK THE DEPLOYMENT; DO NOT ASSUME IT.
+     This used to fill the gap with a compiled-in endpoint belonging to ONE
+     deployment, while `--backend` chooses another: pointed at a local or
+     self-hosted Brain it wrote every client a config dialling arc-labs
+     staging, carrying a key that deployment never issued, and reported
+     `configured ✓`. That is the exact failure `Grant.mcpUrl` forbids by
+     having no default of its own.
+
+     It runs before the `--namespace` short-circuit below, so an install that
+     skips the key check still configures the right endpoint. */
+  const announced = await deployment(options.backendUrl);
   const base = {
     apiKey,
     space: undefined as string | undefined,
-    backendUrl: options.backendUrl,
-    // With no handoff there is no grant to read the endpoint from, so this is
-    // the one place a default is right. `--mcp-url` still wins, which is how a
-    // self-hosted CI run points at its own server.
-    mcpUrl: DEFAULT_MCP,
+    /* The deployment's own public name wins over the address we happened to
+       dial — behind a load balancer the two differ, and a client must be given
+       the one that resolves from anywhere. This is what the handoff already
+       does with `backend_url`; the two ways in must not disagree about it. */
+    backendUrl:
+      (announced.kind === "ok" ? announced.backendUrl : undefined) ?? options.backendUrl,
+    /* Whatever the deployment named, or nothing. `specFor` turns nothing into
+       the local server pointed at `backendUrl`; `--mcp-url` overrides both. */
+    mcpUrl: announced.kind === "ok" ? announced.mcpUrl : undefined,
   };
 
   // An explicit namespace is taken at its word and the call is skipped: that
@@ -447,6 +492,48 @@ async function directGrant(options: ConnectOptions): Promise<Grant | number> {
     return 1;
   }
   return { ...base, namespace: identity.namespace, space: identity.space };
+}
+
+/** What a deployment said about itself, if it said anything. */
+type Deployment =
+  | { kind: "ok"; backendUrl: string | undefined; mcpUrl: string | undefined }
+  | { kind: "silent" };
+
+/**
+ * Ask the deployment where to point clients.
+ *
+ * The handoff hands these out at the end of a browser approval; this is the
+ * same two values, readable by a machine that already has a key and will never
+ * open a session — CI, a container, any `--key` install.
+ *
+ * SILENCE IS AN ANSWER, and the safe one. A deployment too old to serve the
+ * route, one with the handoff disabled, or one that cannot be reached at all
+ * tells us nothing about a hosted MCP server, and "nothing" must not become a
+ * guess: it becomes the local stdio server pointed at that same backend, which
+ * works everywhere and lies nowhere. The timeout is short for the same reason
+ * — this is a bootstrap nicety, and an unreachable backend should cost an
+ * install a moment, not a stall.
+ */
+async function deployment(backendUrl: string): Promise<Deployment> {
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const response = await fetch(`${backendUrl}/v1/connect/config`, {
+      headers: { accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) return { kind: "silent" };
+    const body: unknown = await response.json();
+    return {
+      kind: "ok",
+      backendUrl: readString(body, "backend_url"),
+      mcpUrl: readString(body, "mcp_url"),
+    };
+  } catch {
+    return { kind: "silent" };
+  } finally {
+    clearTimeout(deadline);
+  }
 }
 
 /** What `whoami` had to say about a key. */
