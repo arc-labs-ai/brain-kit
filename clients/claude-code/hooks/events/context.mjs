@@ -178,7 +178,8 @@ function sameText(text) {
 /**
  * Recall `query` from the project and the personal space in parallel. A
  * personal memory repeating a project memory (same id or same text) is
- * dropped. A failed space contributes nothing and is logged.
+ * dropped. A failed space contributes nothing and is logged; a space Brain
+ * stayed busy for is skipped, and the client has already logged it once.
  * @param {import("../brain/index.mjs").BrainClient} brain
  * @param {string} query
  * @param {number} maxResults  per space
@@ -193,7 +194,7 @@ export async function recallSpaces(brain, query, maxResults, log) {
     ["project", project],
     ["personal", personal],
   ])) {
-    if (r.status === "rejected") {
+    if (r.status === "rejected" && r.reason?.code !== "brain.busy") {
       log.error("recall failed", {
         space: name,
         error: String(r.reason?.message ?? r.reason),
