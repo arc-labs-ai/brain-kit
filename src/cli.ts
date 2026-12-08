@@ -8,18 +8,13 @@
  */
 
 import { knownIds } from "./clients/index.js";
-import {
-  DEFAULT_BACKEND,
-  connect,
-  defaultMachineName,
-  disconnect,
-  doctor,
-} from "./commands/index.js";
+import { connect, defaultMachineName, disconnect, doctor } from "./commands/index.js";
 import { say } from "./ui.js";
 
 export type Parsed = {
   command: "connect" | "disconnect" | "doctor" | "help" | "version";
-  backendUrl: string;
+  /** Always set for `connect`; `doctor` without one tests what is installed. */
+  backendUrl: string | undefined;
   mcpUrl: string | undefined;
   selfHost: boolean;
   clients: string[];
@@ -32,6 +27,9 @@ export type Parsed = {
   keepSkills: boolean;
 };
 
+/** The gateway of the local development stack, chosen by `--local`. */
+export const LOCAL_BACKEND = "http://localhost:8080";
+
 export class UsageError extends Error {
   constructor(message: string) {
     super(message);
@@ -42,14 +40,14 @@ export class UsageError extends Error {
 /**
  * Parse `argv` (without node and the script path).
  *
- * A bare invocation is `connect`, because that is what somebody who just ran
- * `npx @brain-db/cli` wants — being shown a help page instead is a tool making
- * them ask twice.
+ * A bare invocation is `connect`. `connect` has no default backend: `main`
+ * refuses it until `--backend <url>`, `--local` or `BRAIN_MCP_BACKEND_URL`
+ * names one.
  */
 export function parse(argv: string[]): Parsed {
   const parsed: Parsed = {
     command: "connect",
-    backendUrl: process.env.BRAIN_MCP_BACKEND_URL ?? DEFAULT_BACKEND,
+    backendUrl: process.env.BRAIN_MCP_BACKEND_URL,
     // Unset, not defaulted: an unset value means "use whatever the deployment
     // that issues the key says", which is the behaviour that cannot be wrong.
     mcpUrl: process.env.BRAIN_MCP_URL,
@@ -92,6 +90,9 @@ export function parse(argv: string[]): Parsed {
       case "--backend":
         parsed.backendUrl = next();
         break;
+      case "--local":
+        parsed.backendUrl = LOCAL_BACKEND;
+        break;
       case "--mcp-url":
         parsed.mcpUrl = next();
         break;
@@ -132,7 +133,7 @@ export function parse(argv: string[]): Parsed {
     }
   }
 
-  parsed.backendUrl = parsed.backendUrl.replace(/\/+$/, "");
+  parsed.backendUrl = parsed.backendUrl?.trim().replace(/\/+$/, "") || undefined;
   // Not stripped of a trailing slash: this is a full endpoint path (`…/mcp`),
   // not a base, and trimming it would be trimming someone's route.
   if (parsed.mcpUrl !== undefined && parsed.mcpUrl.trim() === "") {
@@ -145,13 +146,14 @@ export const USAGE = `
   brain — connect your agents to Brain
 
   Usage
-    npx @brain-db/cli                 set this machine up
+    npx @brain-db/cli --backend <url> set this machine up
     npx @brain-db/cli doctor          check that it actually works
     npx @brain-db/cli disconnect      remove it from this machine
 
   Options
-    --backend <url>      the Brain to connect to
-                         (default ${DEFAULT_BACKEND})
+    --backend <url>      the Brain to connect to; connect needs this
+                         or --local (or BRAIN_MCP_BACKEND_URL)
+    --local              connect to the local stack (${LOCAL_BACKEND})
     --mcp-url <url>      the MCP endpoint to point clients at
                          (default: whatever the backend hands out)
     --self-host          run the MCP server locally instead of dialling
@@ -203,10 +205,7 @@ export async function main(argv: string[], version: string): Promise<number> {
   try {
     parsed = parse(argv);
   } catch (err) {
-    say();
-    say(`  ✗ ${err instanceof Error ? err.message : String(err)}`);
-    say(USAGE);
-    return 1;
+    return refuse(err instanceof Error ? err.message : String(err));
   }
 
   switch (parsed.command) {
@@ -232,6 +231,11 @@ export async function main(argv: string[], version: string): Promise<number> {
         dryRun: parsed.dryRun,
       });
     case "connect":
+      if (parsed.backendUrl === undefined) {
+        return refuse(
+          `connect needs the Brain to connect to: --backend <url>, or --local for ${LOCAL_BACKEND}`,
+        );
+      }
       return connect({
         backendUrl: parsed.backendUrl,
         mcpUrl: parsed.mcpUrl,
@@ -244,4 +248,12 @@ export async function main(argv: string[], version: string): Promise<number> {
         machine: parsed.machine,
       });
   }
+}
+
+/** Report a usage mistake with the usage text; the exit code is 1. */
+function refuse(message: string): number {
+  say();
+  say(`  ✗ ${message}`);
+  say(USAGE);
+  return 1;
 }

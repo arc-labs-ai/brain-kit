@@ -62,12 +62,10 @@ must use declarations in that schema namespace. Existing rows survive and
 remain readable; only later writes are refused. The first upload therefore
 changes the rules for everything written after it.
 
-Both `upload_schema` and `replace_schema` accept `scope`: `namespace` is the
-default base, and `space` creates an overlay visible only in this space.
-**Leave `scope` alone** unless you specifically want a space-only overlay.
-After a space upload, `get_schema` and `list_schema_versions` show only the
-overlay path, and neither tool accepts `scope` to reveal both paths or undo
-the split.
+Both `upload_schema` and `replace_schema` accept `scope`. **Leave it at the
+default, `namespace`.** Extraction on a space reads only the namespace schema,
+so a `scope: space` overlay changes nothing there, and afterwards
+`get_schema` and `list_schema_versions` show only the overlay path.
 
 ## Removing a type
 
@@ -89,8 +87,7 @@ name was not declared, or the drop failed validation; inspect
 scope that the new document leaves out. It requires
 `force_drop_existing: true`. Run it with
 `force_drop_existing: false` first: the refusal shows what the true setting
-would destroy. Its `scope` has the same `namespace` and `space` meanings as
-`upload_schema`.
+would destroy. Leave its `scope` at `namespace` too.
 
 ## History
 
@@ -107,6 +104,10 @@ batch of data was written.
 Declare a type when the domain has objects you will **query across**: people,
 services, repositories, customers. Do not declare one for a value that only
 ever appears as an attribute of something else.
+
+To grow the schema from use: `list_entity_types` marks the types extraction
+coined with `declared: false`. One that keeps recurring (`list_entities` for it
+with `mention_count_min`) is a candidate to declare with `upload_schema`.
 
 A workspace with no schema still works — `remember` and `recall` need none.
 Schema is what turns prose into a graph you can traverse, so the time to add

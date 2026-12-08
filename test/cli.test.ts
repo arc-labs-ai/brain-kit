@@ -13,12 +13,20 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { type Parsed, USAGE, UsageError, parse } from "../src/cli.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  LOCAL_BACKEND,
+  type Parsed,
+  USAGE,
+  UsageError,
+  main,
+  parse,
+} from "../src/cli.js";
 
 /** Every option the parser accepts, as somebody would type it. */
 const OPTIONS = [
   "--backend",
+  "--local",
   "--mcp-url",
   "--self-host",
   "--client",
@@ -92,6 +100,52 @@ describe("options", () => {
 
   it("refuses an option whose value is missing", () => {
     expect(() => parse(["disconnect", "--client"])).toThrow(/needs a value/);
+  });
+});
+
+describe("the backend", () => {
+  beforeEach(() => {
+    vi.stubEnv("BRAIN_MCP_BACKEND_URL", undefined);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("has no default", () => {
+    expect(parse([]).backendUrl).toBeUndefined();
+    expect(parse(["connect", "--backend", "  "]).backendUrl).toBeUndefined();
+  });
+
+  it("is the local stack with --local", () => {
+    expect(parse(["--local"]).backendUrl).toBe(LOCAL_BACKEND);
+    expect(LOCAL_BACKEND).toBe("http://localhost:8080");
+  });
+
+  it("is the named URL without its trailing slash", () => {
+    expect(parse(["--backend", "https://brain.example.test/"]).backendUrl).toBe(
+      "https://brain.example.test",
+    );
+    vi.stubEnv("BRAIN_MCP_BACKEND_URL", "https://env.example.test");
+    expect(parse([]).backendUrl).toBe("https://env.example.test");
+  });
+
+  it("must be named for connect, which then does nothing", async () => {
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const fetch = vi.spyOn(globalThis, "fetch");
+    try {
+      expect(await main([], "0.0.0")).toBe(1);
+      expect(await main(["connect", "--dry-run"], "0.0.0")).toBe(1);
+      expect(fetch).not.toHaveBeenCalled();
+      const printed = [...err.mock.calls, ...out.mock.calls]
+        .map((c) => String(c[0]))
+        .join("");
+      expect(printed).toContain("--backend <url>, or --local");
+    } finally {
+      err.mockRestore();
+      out.mockRestore();
+      fetch.mockRestore();
+    }
   });
 });
 

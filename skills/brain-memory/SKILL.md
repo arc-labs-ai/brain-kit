@@ -1,14 +1,13 @@
 ---
 name: brain-memory
-description: Durable memory across conversations, backed by the Brain memory database. Use when storing what the user told you (preferences, decisions, project facts, people and systems), recalling what was said before, correcting changes, or reasoning over what is known. Triggers on "remember", "recall", "forget", "what do you know about me", "we decided", "from now on", "last time", or whenever a fact learned in this session could help next time. Also use it before answering a general-knowledge question or making a recommendation, plan, choice, or draft when a fact about this person could change the answer — for example, choosing travel arrangements or drafting a work message. Entry point to Brain's wider surface: entities, statements, schema, and workspace tools each have their own skill, mapped at the end of this one.
+description: Durable memory across conversations, backed by the Brain memory database. Use when storing what the user told you (preferences, decisions, project facts, people and systems), recalling what was said before, correcting a fact that changed, or checking what is known. Triggers on "remember", "recall", "forget", "what do you know about me", "we decided", "from now on", "last time", or whenever a fact learned in this session could help next time. Also use it before answering a general-knowledge question or making a recommendation, plan, choice, or draft when a fact about this person could change the answer — for example, choosing travel arrangements or drafting a work message. Entry point to Brain's wider surface: entities, statements, schema, and workspace tools each have their own skill, mapped at the end of this one.
 ---
 
 # Brain memory
 
-Brain is a memory database reached through the `brain` MCP server. It is not a
-note file: it extracts typed facts from what you store, supersedes the ones
-that changed, and returns what is **currently true** rather than everything
-ever written.
+Brain is a memory database reached through the `brain` MCP server. It stores
+what you give it in a **space**, extracts typed facts from it, and `recall`
+returns the stored memories that best match a question.
 
 The server exposes **58 tools**. Most sessions need five of them. The rest
 exist for work this skill names at the end — reach for them deliberately, not
@@ -19,14 +18,14 @@ by default.
 | | |
 |---|---|
 | `remember` | store a fact, decision or turn. Returns a memory id |
-| `recall` | ask a question; get the current answer, not every match |
+| `recall` | ask a question; get the memories that best match it |
 | `forget` | remove one memory by id |
 | `list_memories` | page through what is stored, newest first |
 | `inspect_memory` | everything behind one memory — the facts drawn from it |
 
 ## Store what will matter next time, not this time
 
-`remember` costs a round trip and consumes the namespace. Store something when
+`remember` costs a round trip and consumes the space. Store something when
 a **future** session would be worse without it:
 
 - preferences and standing instructions — "never schedule calls before 10am"
@@ -40,13 +39,32 @@ your own intermediate reasoning, or a restatement of what was just said.
 **Never store a secret.** Keys, tokens, passwords and private URLs do not
 belong in memory. If the user pastes one, use it and let it go.
 
+## Always pass `subject`
+
+`remember` takes `subject`: the end user the memory belongs to. **Pass it on
+every call, with the same stable value every time** (the user's id or handle,
+never an entity id). A write without one keeps its text and discards every
+entity, statement and relation extraction would have drawn from it. Any other
+tool that takes an end-user `subject` gets the same value. (`create_statement`'s
+`subject` is different: an entity UUID.)
+
+## The space
+
+Each project's memory lives in its own space. The connection picks the space —
+the key, or the `X-Brain-Space` header the client sends per project — and a
+namespace key creates the named space on first use. `whoami` reports which
+space you are in. If a call answers `space not found`, call `create_space` once
+(it is idempotent) and retry.
+
+Nothing here reaches another space: `recall` searches one space only.
+
 ## Durable now, derived later
 
 `remember` returns once the memory is durable and recallable by text. The typed
-facts, entities and edges drawn from it land a few seconds later. If you need
+facts, entities and edges drawn from it land shortly after, by the extractor. If you need
 them in the same turn, wait rather than concluding they are absent:
 `subscribe_events` reports the derivation stages as they complete, takes the
-memory id so you can watch one write rather than the whole workspace, and is
+memory id so you can watch one write rather than the whole space, and is
 the honest way to wait. See `brain-workspace` for the detail.
 
 ## Recall before you assume
@@ -58,41 +76,62 @@ first about their preferences, constraints, prior decisions, and the people and
 systems around them. The cost of one call is far below the cost of contradicting
 something the user already told you.
 
-Read the answer shape that comes back (`answer_kind`):
+Read what comes back:
 
-- `single` — one current answer. Use it.
-- `many` — several things are true at once. Say so rather than picking.
-- `none` — **a real answer.** Brain holds nothing. Say you do not know; do
-  not fall back to a guess dressed as a memory.
+- `memories` — the matching memories, best first. An **empty list is a real
+  answer**: Brain holds nothing on this cue. Say you do not know; do not fall
+  back to a guess dressed as a memory.
+- `evidence_complete: false` — the answer rests on more than was returned,
+  usually because `max_results` cut it. Raise it, or say the answer may be
+  partial.
+- `shape` — always `passages`; do not branch on it.
 
-Recall ranks by **similarity, not recency**. A stale claim can outrank a newer
-one if it reads closer to the query. When the answer matters and looks old,
-check `statement_history` (see `brain-knowledge`) rather than trusting rank.
+`include_graph: true` adds the entities, statements and relations each hit is
+connected to.
 
-## Correcting is storing, not deleting
+Recall ranks memories by **similarity, not recency**, and an old memory stays
+recallable until it is forgotten. When two memories disagree, prefer the one
+that says it replaces the other or carries the later date, and say so.
 
-When something changes, `remember` the new fact. Brain supersedes the old one
-and keeps the chain, so "what is true now" and "what did we think before" both
-stay answerable.
+## Correcting a fact
 
-`forget` is for a memory that should never have been stored — wrong, private,
-or noise. It is not the way to update a fact.
+A corrected fact does not replace the old one by itself. To correct one:
 
-## Reasoning over what is held
+1. `remember` the corrected fact as a standalone statement that says what it
+   replaces — "As of 2026-12, billing is owned by Raj, not Priya".
+2. Find the memory that states the wrong fact (`recall` or `list_memories`)
+   and `forget` it by id. Leave a memory that is right in other respects and
+   only implies the old fact.
+3. Optionally, `create_statement` with the new memory's id as `evidence`
+   (see `brain-knowledge`).
 
-Two tools ask Brain to work over its own store rather than pulling memories
-into the transcript and reasoning there:
+Supersession is applied only where the server reports it (a superseded claim in
+`statement_history`); otherwise the steps above are the correction.
 
-- `reason` — infer what follows from an observation, given what is known
-- `plan` — find a route from a current state to a goal
+`forget` is also how to remove anything that should never have been stored —
+wrong, private, or noise.
 
-Prefer these when the answer depends on many stored facts. Pulling fifty
-memories into context to reason over them is the thing they exist to avoid.
+## Refused on a space
+
+These are refused on a space. Do not retry; tell the user it is not available
+on their space yet, and what was not done:
+
+- `delete_session`, `delete_space`, `encode_vector`;
+- `recall` with `scope: "namespace"`;
+- `resolve_entity` with `allow_create`;
+- retracting, voiding, resolving a conflict on, or re-tiering a statement;
+- entity, statement and relation edits — see `brain-entities` and
+  `brain-knowledge`.
+
+`reason`, `plan`, `trace_query`, `materialize_directives` and `list_spaces`
+read the namespace store, not the space: do not rely on them for what this
+space holds. Answer from `recall` (with `include_graph` when relationships
+matter) instead.
 
 ## The id shapes differ, and mixing them fails quietly
 
 - A **memory id** is a long decimal string — `inspect_memory`, `forget` and
-  memory references in a statement take that.
+  statement `evidence` take that.
 - **Entity, statement and relation ids** are UUIDs.
 
 Rendering a memory id as a UUID produces something that looks right and
@@ -100,28 +139,24 @@ resolves to nothing. Pass back exactly what the tool returned.
 
 ## The rest of the surface
 
-Everything above is 9 of 58 tools. The other 49 are grouped by the job they
+This skill covers 9 of 58 tools. The other 49 are grouped by the job they
 do, each with its own skill that loads only when that work comes up:
 
 | when the work is | skill | tools |
 |---|---|---|
-| people, systems, projects as **typed objects** with relationships — "who is X", "how are X and Y connected", merging duplicates | `brain-entities` | 15 |
+| people, systems, projects as **typed objects** with relationships — "who is X", "how are X and Y connected", duplicate names | `brain-entities` | 15 |
 | a claim is **wrong, outdated or disputed**; where a fact came from; what changed and when | `brain-knowledge` | 11 |
-| declaring the **types** this workspace uses, and what reads new writes | `brain-schema` | 7 |
-| which workspace this is, why a recall came back empty, what a query cost, sessions and spaces | `brain-workspace` | 16 |
+| declaring the **types** this space uses, and what reads new writes | `brain-schema` | 7 |
+| which space this is, why a recall came back empty, provider keys, sessions | `brain-workspace` | 16 |
 
 A full one-line index of all 58 is in
 [references/tool-index.md](references/tool-index.md) — read it when you need
-to know whether a capability exists at all.
+to know whether a capability exists at all, or whether it works on a space.
 
-## When the tools are not there
+## When the tools are not there or fail
 
-If the `brain` tools are missing, the server is not connected. **Do not
-pretend to remember.** Say so, and give the one-line fix:
-
-```
-npx @brain-db/cli
-```
-
-That sets up every agent client on the machine. `npx @brain-db/cli doctor`
-says what is wrong if it is already set up and still not working.
+If the `brain` tools are missing, or the server failed to connect (a 5xx such
+as 503), Brain is unavailable. **Do not pretend to remember** and do not claim
+that anything was stored. Tell the user. `npx @brain-db/cli doctor` tells a
+configuration fault from an outage; re-running the installer does not fix an
+outage.

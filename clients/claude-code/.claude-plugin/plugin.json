@@ -1,7 +1,7 @@
 {
   "name": "brain",
   "displayName": "Brain",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Durable, current-truth memory for your agent: remember, recall, reason, and a typed entity graph, backed by the Brain memory database.",
   "author": {
     "name": "Arc Labs",
@@ -18,10 +18,15 @@
   ],
   "mcpServers": {
     "brain": {
-      "type": "http",
-      "url": "${user_config.mcp_url}",
-      "headers": {
-        "Authorization": "Bearer ${user_config.api_key}"
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/hooks/brain/mcp-server.mjs"
+      ],
+      "env": {
+        "CLAUDE_PLUGIN_OPTION_BRAIN_URL": "${user_config.brain_url}",
+        "CLAUDE_PLUGIN_OPTION_API_KEY": "${user_config.api_key}",
+        "CLAUDE_PLUGIN_OPTION_SUBJECT": "${user_config.subject}",
+        "CLAUDE_PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}"
       }
     }
   },
@@ -29,21 +34,21 @@
     "api_key": {
       "type": "string",
       "title": "Brain API key",
-      "description": "Your own key, from the dashboard under API Keys. Every call runs as you; the key never leaves this machine.",
+      "description": "A namespace key with space:create, from the dashboard under API Keys. Each project gets its own space in that namespace. The key never leaves this machine.",
       "required": true,
       "sensitive": true
     },
-    "mcp_url": {
+    "brain_url": {
       "type": "string",
-      "title": "Brain MCP endpoint",
-      "description": "The hosted MCP server this plugin connects to. Brain runs it, so nothing is installed or kept up to date on this machine. Change it only to point at your own deployment.",
-      "default": "https://mcp.stg.arc-labs.ai/mcp"
+      "title": "Brain URL",
+      "description": "The Brain gateway both the memory hooks and the MCP tools use, e.g. https://api.arc-labs.ai, or http://localhost:8080 for a local stack. Required: there is no default.",
+      "required": true
     },
-    "backend_url": {
+    "subject": {
       "type": "string",
-      "title": "Brain backend",
-      "description": "The Brain this connects to. Leave the default for the hosted gateway, or point it at a local brain-edge (http://localhost:8080).",
-      "default": "https://api.stg.arc-labs.ai"
+      "title": "Your user id",
+      "description": "The id Brain files your memories under, the same on every machine. Leave empty to use a hash of your git user.email (the email itself is never sent).",
+      "default": ""
     }
   },
   "skills": "./skills/"

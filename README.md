@@ -4,12 +4,13 @@ One command to give the agents on your machine a memory they keep between
 sessions.
 
 ```bash
-npx @brain-db/cli
+npx @brain-db/cli --backend https://api.arc-labs.ai
 ```
 
-It opens your browser, asks you to confirm a code shown in your terminal, and
-configures every MCP client it finds — pointing each at **Brain's hosted MCP
-server**, installing the Claude Code plugin, and dropping in the skills that
+Name the Brain to connect to with `--backend <url>`, or `--local` for the
+local stack; there is no default. It opens your browser, asks you to confirm
+a code shown in your terminal, and configures every MCP client it finds —
+pointing each at **Brain's hosted MCP server**, installing the Claude Code plugin, and dropping in the skills that
 tell an agent *when* memory is worth writing. No key is copied by hand, and
 nothing is written until a real credential is in hand.
 
@@ -21,7 +22,7 @@ date, and a fix reaches you without a reinstall.
   brain connect
   Give the agents on this machine a memory they keep between sessions.
 
-  backend    https://api.stg.arc-labs.ai
+  backend    https://api.arc-labs.ai
   machine    your-laptop
   clients    Claude Code, Codex CLI, Cursor, VS Code, Claude Desktop,
              Gemini CLI, Copilot CLI
@@ -41,7 +42,7 @@ date, and a fix reaches you without a reinstall.
   granted
   namespace  acme / default
   key        brain_live_…  (not shown)
-  server     https://mcp.stg.arc-labs.ai/mcp — remote, over Streamable HTTP
+  server     https://mcp.arc-labs.ai/mcp — remote, over Streamable HTTP
 
   configured
     ✓ Claude Code       plugin brain installed, key in your keychain
@@ -150,7 +151,7 @@ against them, and counts the tools that come back**:
                          knowledge of when to use them
 
   server
-    ✓ handshake          brain-mcp 0.3.2 answered with 49 tools — https://mcp.stg.arc-labs.ai/mcp
+    ✓ handshake          brain-mcp 0.4.3 answered with 58 tools — https://mcp.arc-labs.ai/mcp
 
   verdict
     Working. Every client on this machine is set up.
@@ -241,7 +242,8 @@ shared skills for whatever else reads them.
 
 | Flag | Meaning |
 |---|---|
-| `--backend <url>` | A different Brain, e.g. `http://localhost:8080` for a local brain-edge |
+| `--backend <url>` | The Brain to connect to, e.g. `https://api.arc-labs.ai`. `connect` needs this or `--local` (or `BRAIN_MCP_BACKEND_URL`); there is no default |
+| `--local` | The local development stack: the same as `--backend http://localhost:8080` |
 | `--mcp-url <url>` | The MCP endpoint to point clients at. Unset means "whatever the deployment that issued the key hands out", which is the answer that cannot be wrong |
 | `--client <id>` | Only this client: `claude-code`, `codex`, `cursor`, `vscode`, `claude-desktop`, `windsurf`, `zed`, `cline`, `gemini-cli`, `copilot-cli`, `warp`. Repeatable, and it configures the client whether or not it was detected |
 | `--key <key>` | Skip the browser and use this key. For CI and headless machines — it asks the backend whose key it is, so a revoked one fails before anything on the machine is touched |
@@ -254,30 +256,154 @@ shared skills for whatever else reads them.
 ## The skills
 
 An MCP server is tools. A tool surface with no skill beside it is one an agent
-picks wrongly from — **49 tool definitions load on every turn**, and without
-guidance the agent reaches for `memory_list` when it meant `recall`, or never
-discovers the 41 tools that are not `remember`.
+picks wrongly from — **58 tool definitions load on every turn**, and without
+guidance the agent reaches for `list_memories` when it meant `recall`, or never
+discovers the 49 tools outside the core loop.
 
 So the skills are the other half of the product, and they are organised by the
 **work** rather than by the server's file layout:
 
 | skill | the work | tools |
 |---|---|---|
-| `brain-memory` | the core loop — store, recall, correct, reason over what is held. The entry point, and it carries a map of everything else | 8 |
-| `brain-entities` | people, services, repositories as typed objects with relationships. "Who is X", "how are X and Y connected", merging duplicates | 14 |
-| `brain-knowledge` | a claim is wrong, outdated or disputed. Provenance, supersession, retraction | 11 |
-| `brain-schema` | declaring the types a workspace uses, and what reads new writes | 6 |
-| `brain-workspace` | which workspace this is, why a recall came back empty, what a query cost | 10 |
+| `brain-memory` | the core loop — store, recall, correct a fact, and what is refused on a space. The entry point, and it carries a map of everything else | 9 |
+| `brain-entities` | people, services, repositories as typed objects with relationships. "Who is X", "how are X and Y connected", avoiding duplicates | 15 |
+| `brain-knowledge` | a claim is wrong, outdated or disputed. Provenance and corrections | 11 |
+| `brain-schema` | declaring the types a workspace uses, and what reads new writes | 7 |
+| `brain-workspace` | which space this is, why a recall came back empty, provider keys, sessions, what a query did | 16 |
 
 Only the name and description of each are loaded at startup — about **985
 tokens**, the price of the agent knowing the whole surface exists. A skill's
 body is paid only when that work comes up, and
-`skills/brain-memory/references/tool-index.md` — a one-line entry for all 49 —
+`skills/brain-memory/references/tool-index.md` — a one-line entry for all 58 —
 only when the agent needs to know whether a capability exists at all.
 
 That index is **generated** from the server's own `registerTool` calls by
-`scripts/build-tool-index.py`. A tool renamed in the server and not in the
-index is worse than no index: it sends the agent looking for something gone.
+`scripts/build-tool-index.py`, which also prints the per-skill counts above.
+A tool renamed in the server and not in the index is worse than no index: it
+sends the agent looking for something gone. Each entry carries the server's
+own "Refused on a created space" note, and the generator adds what brain-db
+refuses or reads from the namespace store where the server's description is
+silent.
+
+### What the skills teach about spaces
+
+Each project's memory lives in its own space. A namespace key names the space
+per request with `X-Brain-Space` and creates it on first use; a space key is
+bound to one. The skills tell the agent:
+
+- **Always pass `subject`** on `remember`, the same stable value for one
+  user. Without it a write keeps its text and no entities, statements or
+  relations are built from it.
+- **Correct a fact in steps:** `remember` the corrected fact as a standalone
+  statement, `forget` the memory stating the wrong one, and optionally
+  `create_statement` citing the new memory. Supersession counts only where the
+  server reports it.
+- **`create_statement` and `create_relation` cite 1–8 evidence memory ids.**
+- **Resolve before creating an entity.** Aliases are given only at
+  `create_entity`; on a space entities cannot be merged, renamed or updated.
+- **What is refused, and what not to rely on.** `delete_session`,
+  `delete_space`, `encode_vector`, `recall` `scope: "namespace"`,
+  `resolve_entity` `allow_create`, statement retract/void/resolve-conflict/
+  retier, and entity, statement and relation edits are refused. The agent does
+  not retry; it tells the user. `reason`, `plan`, `trace_query`,
+  `materialize_directives` and `list_spaces` read the namespace store, so the
+  agent does not rely on them for a space.
+
+## Automatic memory in Claude Code
+
+The Claude Code plugin also ships hooks (`clients/claude-code/hooks/hooks.json`),
+so recall and storing happen without the agent deciding to do them. They call
+Brain's public HTTP API directly.
+
+### Configuration
+
+| plugin option | meaning |
+|---|---|
+| `api_key` | A **namespace** key with `space:create`. Each project gets its own space in that namespace, created on first use. A key bound to one space is refused, and the session says so |
+| `brain_url` | The one Brain the plugin talks to, e.g. `https://api.arc-labs.ai`, or `http://localhost:8080` for the local stack (`connect --local` writes that). Required, no default. The hooks call it directly, and the plugin's MCP server is brain-mcp on stdio, started by `hooks/brain/mcp-server.mjs` against the same URL, so tools and hooks cannot reach different Brains |
+| `subject` | The user id every write and recall is filed under, so extraction can build entities about you. Empty means a hash of your git `user.email` (else of the OS user). The email itself is never sent |
+
+### Which space
+
+Every request names its space with `X-Brain-Space` and its user with
+`X-Brain-Subject`. A session addresses two spaces:
+
+- **The project space**, from the working directory:
+  1. the nearest `.brain/project` file walking up, `{"space":"<slug>"}`. Commit
+     it to share the space with a team; a package or a work-tree root can pin
+     its own;
+  2. in a git repository (the innermost one containing the working directory;
+     a linked worktree counts as its main repository; a folder the repository
+     ignores does not belong to it): the space recorded for that repository in
+     `<plugin data>/projects.json`, else one derived from the `origin` remote
+     (`github.com_owner_repo`) or the root commit (`git-<hash>`), then
+     recorded, so a later remote rename keeps the space. The first session
+     offers once to pin it: `/brain-pin` writes `.brain/project`; nothing is
+     ever written into a repository unasked;
+  3. any other folder: a random space recorded for its path, created the first
+     time something is stored there.
+  Home, `/` and the system temp folders have no project space.
+- **The personal space**, `me-<hash of the subject>`, for preferences and
+  conventions that hold across projects.
+
+Recall queries both spaces in parallel and injects project memories first,
+then personal ones, deduplicated, within one budget. Each write goes to exactly
+one space.
+
+| event | what happens |
+|---|---|
+| `SessionStart` | recalls standing facts (decisions, conventions, preferences, known traps) from both spaces and injects them |
+| `UserPromptSubmit` | captures what the prompt asks to remember into its space, while recalling against the prompt from both spaces, and injects the top matches |
+| `Stop`, `PreCompact`, `SessionEnd` | queue a detached distiller that reads the new part of the transcript and stores its durable facts, each in the project or the personal space |
+
+The injected blocks are `Standing memory from Brain …` or `Relevant memory from
+Brain …` for the project and `Your personal memory from Brain …`, each with
+the memories' ids. `SessionStart` and the first prompt share one cap of about
+1,500 tokens, estimated at four characters per token. Ids already in context
+are not injected again.
+
+What the hooks guarantee:
+
+- **They never break a session.** Each hook exits 0. HTTP work has a 2 s
+  deadline (`BRAIN_HOOKS_TIMEOUT_MS`), the process exits 0.8 s after that
+  whatever happens, and the hook's own `timeout` is 3 s. Errors go to
+  `hooks.log` in the plugin data directory
+  (`~/.claude/plugins/data/<plugin id>/`).
+- **A down Brain is said once, then skipped.** When Brain is unreachable, the
+  key is refused, or no `brain_url` is set, the session shows one
+  `Brain memory is off …` notice. Later hooks in that session skip Brain
+  without a call: for a minute after an unreachable Brain, ten minutes after a
+  refused key. A call cut off by the deadline is a slow Brain, not an outage,
+  and is tried again next time.
+- **Nothing secret is stored.** API keys, bearer tokens, JWTs, private-key
+  blocks, URL credentials and `.env`-style `SECRET=value` assignments are
+  replaced with `[REDACTED]` before anything is sent or logged. Text that looks
+  like code is not stored.
+- **A fact is stored once per session.** Each write carries an
+  `Idempotency-Key` derived from the session and the normalised fact.
+- **The distiller cannot re-trigger the hooks.** It runs with
+  `BRAIN_HOOKS_CHILD=1` and `--settings {"disableAllHooks":true}`, and with no
+  tools, MCP servers, CLAUDE.md or auto memory.
+- **A missing space is created by the gateway.** A namespace key with
+  `space:create` creates the named space on its first use.
+
+| variable | effect |
+|---|---|
+| `BRAIN_HOOKS=off` | turns every hook off |
+| `BRAIN_HOOKS_DEBUG=1` | writes each step to `hooks.log` |
+| `BRAIN_HOOKS_DISTILL=off` | keeps recall and explicit remembering, but turns off session distillation |
+| `BRAIN_HOOKS_MAX_TOKENS` | the injection cap (default `1500`) |
+| `BRAIN_HOOKS_TIMEOUT_MS` | the HTTP deadline (default `2000`) |
+| `BRAIN_HOOKS_MIN_SCORE` | the lowest recall score that is injected (default: no floor) |
+| `BRAIN_HOOKS_DISTILL_MODEL` | the distiller's model (default `haiku`) |
+| `BRAIN_API_KEY`, `BRAIN_URL`, `BRAIN_SUBJECT` | used when the plugin options are not set |
+| `BRAIN_MCP_PACKAGE` | the brain-mcp package (or local checkout) the plugin's MCP server runs; default `@brain-db/mcp@^0.4.3` |
+
+The hooks need `node` 20 or later on `PATH`. The code is plain ES modules with
+no dependencies and no build step. `brain-hook.mjs` is the only entry point.
+The modules under it are grouped by concern: `events/`, `brain/`, `memory/`,
+`safety/` and `runtime/`, and each folder's `index.mjs` is its public surface.
+They are type-checked by `tsconfig.hooks.json` and tested in `test/hooks/`.
 
 ## One copy of each skill
 
@@ -309,7 +435,7 @@ same `skills/`, never another copy of the skills.
 
 | Client | MCP server | Skills | `disconnect` undoes it with |
 |---|---|---|---|
-| Claude Code | the **plugin** — carries the server, the skill, and the key in your OS keychain | bundled with the plugin | `claude plugin uninstall brain@arc-labs`, then the `arc-labs` marketplace once nothing else is installed from it |
+| Claude Code | the **plugin** — carries the hooks, the skills, brain-mcp on stdio, and the key in your OS keychain; its one `brain_url` option is the backend this install connected to | bundled with the plugin | `claude plugin uninstall brain@arc-labs`, then the `arc-labs` marketplace once nothing else is installed from it |
 | Codex CLI | `codex mcp add` (it owns its TOML) | `~/.agents/skills` | `codex mcp remove brain` |
 | Cursor | `~/.cursor/mcp.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
 | VS Code | `…/Code/User/mcp.json`, under `servers` | `~/.copilot/skills` | the `brain` entry, if its bearer is a Brain key |

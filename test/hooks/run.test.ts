@@ -1,0 +1,366 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runDistillJob, runHook } from "../../clients/claude-code/hooks/events/index.mjs";
+import { estimateTokens } from "../../clients/claude-code/hooks/memory/index.mjs";
+import {
+  loadConfig,
+  silentLogger,
+} from "../../clients/claude-code/hooks/runtime/index.mjs";
+
+const SCRIPT = join(__dirname, "../../clients/claude-code/hooks/brain-hook.mjs");
+
+type Call = {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: unknown;
+};
+
+let dataDir: string;
+
+beforeEach(() => {
+  dataDir = mkdtempSync(join(tmpdir(), "brain-hooks-"));
+});
+afterEach(() => {
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+function cfg(env: Record<string, string> = {}) {
+  return loadConfig({
+    CLAUDE_PLUGIN_OPTION_API_KEY: "test-key",
+    CLAUDE_PLUGIN_OPTION_BRAIN_URL: "http://brain.test/",
+    CLAUDE_PLUGIN_DATA: dataDir,
+    BRAIN_HOOKS_TIMEOUT_MS: "300",
+    ...env,
+  });
+}
+
+function stdin(input: unknown): Readable {
+  return Readable.from([Buffer.from(JSON.stringify(input))]);
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+/** A fake Brain: records calls and answers with `respond`. */
+function fakeBrain(respond: (call: Call) => Response | Promise<Response>) {
+  const calls: Call[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const call: Call = {
+      url: String(url),
+      method: String(init.method),
+      headers: init.headers as Record<string, string>,
+      body: init.body ? JSON.parse(String(init.body)) : undefined,
+    };
+    calls.push(call);
+    return respond(call);
+  }) as unknown as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+const hits = (n: number, len = 50) => ({
+  shape: "passages",
+  evidence_complete: true,
+  memories: Array.from({ length: n }, (_, i) => ({
+    memory_id: String(9000 + i),
+    text: `memory ${i} ${"z".repeat(len)}`,
+    similarity_score: 1 - i / 100,
+  })),
+});
+
+const promptInput = (prompt: string) => ({
+  session_id: "sess-1",
+  cwd: "/work/demo",
+  hook_event_name: "UserPromptSubmit",
+  prompt,
+});
+
+describe("fail-open", () => {
+  const failures: Array<[string, () => Response | Promise<Response>]> = [
+    ["a connection error", () => Promise.reject(new TypeError("fetch failed"))],
+    ["a 500", () => json(500, { error: { code: "internal", message: "boom" } })],
+    ["a 401", () => json(401, { error: { code: "unauthorized", message: "bad key" } })],
+    ["a non-JSON body", () => new Response("<html>502</html>", { status: 200 })],
+    [
+      "a hang past the deadline",
+      () => new Promise<Response>(() => {}), // never answers; the abort signal ends it
+    ],
+  ];
+
+  for (const [name, respond] of failures) {
+    it(`injects nothing on ${name}`, async () => {
+      const { fetchImpl } = fakeBrain((call) => {
+        // A hanging fetch must still honour the abort signal, as real fetch does.
+        return respond();
+      });
+      const abortable = (async (url: string, init: RequestInit) =>
+        Promise.race([
+          fetchImpl(url, init),
+          new Promise<Response>((_, reject) =>
+            init.signal?.addEventListener("abort", () => reject(new Error("aborted"))),
+          ),
+        ])) as unknown as typeof fetch;
+      for (const [event, input] of [
+        ["session-start", { session_id: "s", cwd: "/w", source: "startup" }],
+        ["prompt", promptInput("how does the gateway resolve a key's space?")],
+      ] as const) {
+        const started = Date.now();
+        const out = await runHook(event, undefined, cfg(), stdin(input), {
+          fetchImpl: abortable,
+          log: silentLogger,
+        });
+        // At most the one-per-session notice that memory is off.
+        if (out !== "") expect(Object.keys(JSON.parse(out))).toEqual(["systemMessage"]);
+        expect(Date.now() - started).toBeLessThan(2000);
+      }
+    });
+  }
+
+  it("does nothing without an api key", async () => {
+    const { calls, fetchImpl } = fakeBrain(() => json(200, hits(3)));
+    const out = await runHook(
+      "prompt",
+      undefined,
+      cfg({ CLAUDE_PLUGIN_OPTION_API_KEY: "" }),
+      stdin(promptInput("what is the local postgres port?")),
+      { fetchImpl, log: silentLogger },
+    );
+    expect(out).toBe("");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("does nothing when BRAIN_HOOKS=off or inside the distiller child", async () => {
+    for (const env of [{ BRAIN_HOOKS: "off" }, { BRAIN_HOOKS_CHILD: "1" }]) {
+      const { calls, fetchImpl } = fakeBrain(() => json(200, hits(3)));
+      const out = await runHook(
+        "prompt",
+        undefined,
+        cfg(env),
+        stdin(promptInput("remember that the port is 5442")),
+        { fetchImpl, log: silentLogger },
+      );
+      expect(out).toBe("");
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  it("survives garbage on stdin", async () => {
+    const { fetchImpl } = fakeBrain(() => json(200, hits(3)));
+    const out = await runHook(
+      "prompt",
+      undefined,
+      cfg(),
+      Readable.from([Buffer.from("not json")]),
+      { fetchImpl, log: silentLogger },
+    );
+    expect(out).toBe("");
+  });
+
+  it("the real entry point exits 0 with only the notice when Brain is unreachable", () => {
+    const r = spawnSync(process.execPath, [SCRIPT, "prompt"], {
+      input: JSON.stringify(promptInput("remember that the gateway listens on 8080")),
+      env: {
+        PATH: process.env.PATH,
+        HOME: dataDir,
+        CLAUDE_PLUGIN_OPTION_API_KEY: "test-key",
+        CLAUDE_PLUGIN_OPTION_BRAIN_URL: "http://127.0.0.1:9",
+        CLAUDE_PLUGIN_DATA: dataDir,
+        BRAIN_HOOKS_TIMEOUT_MS: "500",
+      },
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.stdout).systemMessage).toContain("not reachable");
+    expect(r.stderr).toBe("");
+    const log = readFileSync(join(dataDir, "hooks.log"), "utf8");
+    expect(log).toContain('"level":"error"');
+    expect(log).not.toContain("test-key");
+  });
+});
+
+describe("recall injection", () => {
+  it("injects ranked memories with their ids as UserPromptSubmit context", async () => {
+    const { calls, fetchImpl } = fakeBrain(() => json(200, hits(3)));
+    const out = await runHook(
+      "prompt",
+      undefined,
+      cfg(),
+      stdin(promptInput("how is the root .env resolved by scripts?")),
+      { fetchImpl, log: silentLogger },
+    );
+    const parsed = JSON.parse(out);
+    expect(parsed.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit");
+    const ctx: string = parsed.hookSpecificOutput.additionalContext;
+    // "/work/demo" is a folder that has stored nothing, so only the personal
+    // space is recalled.
+    expect(ctx).toMatch(
+      /^Your personal memory from Brain \(evidence ids 9000, 9001, 9002\):/,
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("http://brain.test/v1/recall");
+    expect(calls[0]?.headers.authorization).toBe("Bearer test-key");
+  });
+
+  it("keeps SessionStart plus the first prompt within the shared cap, and does not repeat ids", async () => {
+    const { fetchImpl } = fakeBrain(() => json(200, hits(40, 300)));
+    const config = cfg({ BRAIN_HOOKS_MAX_TOKENS: "1500" });
+    const start = await runHook(
+      "session-start",
+      undefined,
+      config,
+      stdin({ session_id: "sess-1", cwd: "/w", source: "startup" }),
+      { fetchImpl, log: silentLogger },
+    );
+    const startCtx: string = JSON.parse(start).hookSpecificOutput.additionalContext;
+    const first = await runHook(
+      "prompt",
+      undefined,
+      config,
+      stdin(promptInput("what are the traps in the local stack?")),
+      { fetchImpl, log: silentLogger },
+    );
+    const firstCtx: string = JSON.parse(first).hookSpecificOutput.additionalContext;
+    expect(estimateTokens(startCtx) + estimateTokens(firstCtx)).toBeLessThanOrEqual(1500);
+    const idsOf = (s: string) => [...s.matchAll(/^\d+\. \[(\d+)\]/gm)].map((m) => m[1]);
+    const startIds = idsOf(startCtx);
+    for (const id of idsOf(firstCtx)) expect(startIds).not.toContain(id);
+
+    const second = await runHook(
+      "prompt",
+      undefined,
+      config,
+      stdin(promptInput("and what about the gateway ports again?")),
+      { fetchImpl, log: silentLogger },
+    );
+    const secondCtx: string = JSON.parse(second).hookSpecificOutput.additionalContext;
+    expect(estimateTokens(secondCtx)).toBeLessThanOrEqual(1500);
+  });
+});
+
+describe("remember on prompt", () => {
+  it("stores a redacted fact once per session with an idempotency key", async () => {
+    const { calls, fetchImpl } = fakeBrain((call) =>
+      call.url.endsWith("/v1/memories")
+        ? json(200, { memory_id: "777", was_deduplicated: false })
+        : json(200, hits(0)),
+    );
+    const prompt =
+      "remember that the admin token is BRAIN_ADMIN_TOKEN=abcd1234efgh5678 on 8088";
+    for (let i = 0; i < 2; i++) {
+      await runHook("prompt", undefined, cfg(), stdin(promptInput(prompt)), {
+        fetchImpl,
+        log: silentLogger,
+        env: { CLAUDE_PROJECT_DIR: "/work/demo" },
+      });
+    }
+    const stores = calls.filter((c) => c.url.endsWith("/v1/memories"));
+    expect(stores).toHaveLength(1);
+    const body = stores[0]?.body as { text: string };
+    expect(body.text).toBe("The admin token is BRAIN_ADMIN_TOKEN=[REDACTED] on 8088");
+    expect(stores[0]?.headers["idempotency-key"]).toMatch(/^brain-hooks-[0-9a-f]{40}$/);
+  });
+
+  it("tells Claude the fact is stored", async () => {
+    const { fetchImpl } = fakeBrain((call) =>
+      call.url.endsWith("/v1/memories")
+        ? json(200, { memory_id: "777", was_deduplicated: false })
+        : json(200, hits(0)),
+    );
+    const out = await runHook(
+      "prompt",
+      undefined,
+      cfg(),
+      stdin(promptInput("from now on, run shellcheck on every script change")),
+      { fetchImpl, log: silentLogger },
+    );
+    expect(JSON.parse(out).hookSpecificOutput.additionalContext).toContain("memory 777");
+  });
+});
+
+describe("session checkpoints", () => {
+  it("queue a detached job and print nothing", async () => {
+    const started: string[] = [];
+    for (const event of ["stop", "pre-compact", "session-end"]) {
+      const out = await runHook(
+        event,
+        undefined,
+        cfg(),
+        stdin({ session_id: "s", transcript_path: "/x.jsonl", cwd: "/w" }),
+        { log: silentLogger, startWorker: (p: string) => started.push(p) },
+      );
+      expect(out).toBe("");
+    }
+    expect(started).toHaveLength(3);
+    const job = JSON.parse(readFileSync(started[1] as string, "utf8"));
+    expect(job.final).toBe(true);
+  });
+
+  it("queue nothing with BRAIN_HOOKS_DISTILL=off", async () => {
+    const started: string[] = [];
+    await runHook(
+      "stop",
+      undefined,
+      cfg({ BRAIN_HOOKS_DISTILL: "off" }),
+      stdin({ session_id: "s", transcript_path: "/x.jsonl" }),
+      { log: silentLogger, startWorker: (p: string) => started.push(p) },
+    );
+    expect(started).toHaveLength(0);
+  });
+
+  it("distil the new conversation once and store each fact once", async () => {
+    const transcript = join(dataDir, "t.jsonl");
+    const line = (type: string, content: unknown) =>
+      `${JSON.stringify({ type, message: { role: type, content } })}\n`;
+    writeFileSync(
+      transcript,
+      line("user", "Why does the gateway refuse writes with 409? ".repeat(10)) +
+        line("assistant", [
+          { type: "thinking", thinking: "secret plan" },
+          { type: "text", text: "Because the BYOK shim was down. ".repeat(10) },
+        ]) +
+        line("user", [{ type: "tool_result", content: "SHOULD NOT APPEAR" }]),
+    );
+    const prompts: string[] = [];
+    const distiller = async (o: { prompt: string }) => {
+      prompts.push(o.prompt);
+      return "- Writes fail with 409 llm_credential.missing when the BYOK shim is down.\n- Writes fail with 409 llm_credential.missing when the BYOK shim is down.";
+    };
+    const { calls, fetchImpl } = fakeBrain(() =>
+      json(200, { memory_id: "1", was_deduplicated: false }),
+    );
+    const job = () => {
+      const p = join(dataDir, `job-${Math.random()}.json`);
+      writeFileSync(
+        p,
+        JSON.stringify({
+          session_id: "s9",
+          transcript_path: transcript,
+          cwd: "/w/proj",
+          final: true,
+        }),
+      );
+      return p;
+    };
+    const deps = { cfg: cfg(), log: silentLogger, fetchImpl, distiller };
+    await runDistillJob(job(), deps);
+    await runDistillJob(job(), deps); // nothing new since the first run
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("BYOK shim was down");
+    expect(prompts[0]).not.toContain("SHOULD NOT APPEAR");
+    expect(prompts[0]).not.toContain("secret plan");
+    expect(calls).toHaveLength(1);
+    expect((calls[0]?.body as { text: string }).text).toBe(
+      "Writes fail with 409 llm_credential.missing when the BYOK shim is down.",
+    );
+    expect(readdirSync(dataDir).filter((n) => n.startsWith("job-"))).toEqual([]);
+  });
+});

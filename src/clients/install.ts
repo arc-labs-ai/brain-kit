@@ -375,21 +375,20 @@ function storePluginConfig(
 }
 
 /**
- * The `userConfig` values the plugin manifest substitutes into its server.
+ * The `userConfig` values the plugin needs: the key and the one Brain URL.
  *
- * The manifest declares an HTTP server whose `url` and `Authorization` header
- * are both `${user_config.…}` references, so these two values ARE the server:
- * the endpoint is stored rather than baked into the manifest, which is what
- * lets one published plugin serve staging, production and somebody's own
- * deployment. `backend_url` is carried for the skills, which cite it when
- * telling someone where their memories live.
+ * `brain_url` is the only endpoint the plugin knows. Its memory hooks call
+ * that gateway directly, and its MCP server is brain-mcp on stdio pointed at
+ * the same gateway, so the two cannot reach different Brains. The URL is the
+ * backend this install was granted against; with `--local` that is
+ * `http://localhost:8080`.
  */
 function pluginConfig(spec: ServerSpec): Record<string, string> {
   return spec.transport === "http"
-    ? { api_key: spec.apiKey, mcp_url: spec.url, backend_url: spec.backendUrl }
+    ? { api_key: spec.apiKey, brain_url: spec.backendUrl }
     : {
         api_key: spec.env.BRAIN_MCP_API_KEY ?? "",
-        backend_url: spec.env.BRAIN_MCP_BACKEND_URL ?? "",
+        brain_url: spec.env.BRAIN_MCP_BACKEND_URL ?? "",
       };
 }
 

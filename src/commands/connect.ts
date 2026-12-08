@@ -60,28 +60,10 @@ import {
   waiting,
 } from "../ui.js";
 
-/** The backend a plain `brain connect` talks to. */
-export const DEFAULT_BACKEND = "https://api.stg.arc-labs.ai";
-
-/**
- * The hosted MCP endpoint used when the backend does not name its own.
- *
- * A fallback for `--key` installs only. The browser handoff gets the endpoint
- * from the grant, because the deployment that issued the key is the one that
- * knows where its MCP server lives — and a CLI that preferred this constant
- * would quietly point a self-hosted user's editors at Arc Labs' staging.
- */
-/* THERE IS NO COMPILED-IN MCP ENDPOINT, and that is the architecture.
-   One URL is supplied — the backend — and the deployment at it answers for
-   everything else about itself, over `GET /v1/connect/config`. A constant
-   here would be a SECOND copy of a value this package does not own: it has to
-   track a deployment it cannot see, and when the two disagree the install
-   still reports success, having pointed the machine's editors at somebody
-   else's server. That is not hypothetical — it is what shipped, and what the
-   `--backend` flag made reachable the moment anyone self-hosted.
-
-   `DEFAULT_BACKEND` stays because it is the one value a bootstrap genuinely
-   cannot discover: you must know where to dial before anything can answer. */
+/* There is no compiled-in backend and no compiled-in MCP endpoint. The
+   caller names the backend (`--backend <url>`, or `--local`), and the
+   deployment at it answers for everything else about itself over
+   `GET /v1/connect/config`. */
 
 export type ConnectOptions = {
   backendUrl: string;

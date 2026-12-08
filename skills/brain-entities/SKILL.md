@@ -1,6 +1,6 @@
 ---
 name: brain-entities
-description: The typed entity graph in Brain — people, services, repositories, accounts and the relationships between them. Use when the user asks who or what something is, how two things are connected, what depends on what, or when the same thing has been referred to by several names and needs merging. Triggers on "who is", "what is", "how are X and Y related", "what depends on", "the Acme account", "is that the same person", duplicate or alias cleanup, and any question answered by walking relationships rather than by reading a memory. Part of the Brain memory database; see brain-memory for the core store and recall loop.
+description: The typed entity graph in Brain — people, services, repositories, accounts and the relationships between them. Use when the user asks who or what something is, how two things are connected, what depends on what, or when the same thing has been referred to by several names. Triggers on "who is", "what is", "how are X and Y related", "what depends on", "the Acme account", "is that the same person", duplicate or alias questions, and any question answered by walking relationships rather than by reading a memory. Part of the Brain memory database; see brain-memory for the core store and recall loop.
 ---
 
 # Brain entities
@@ -9,28 +9,37 @@ Memories are prose that Brain extracts facts from. **Entities are the objects
 those facts are about** — a person, a service, a repository, a customer — with
 a canonical name, a type, attributes and typed relations to other entities.
 
-Build a graph when the domain has real objects worth querying across. Do not
-build one for loose prose: `remember` already extracts what it can.
+On a space the graph is written by extraction from `remember` and by
+`create_entity` / `create_relation`. Extraction builds entities only from
+writes that carry a `subject` (see `brain-memory`); without one, every tool
+here comes back empty. Do not build a graph by hand for loose prose:
+`remember` already extracts what it can.
 
-## Finding something before creating it
+## Find before you create
 
-`create_entity` on something that already exists is an error. `resolve_entity`
-matches exactly, ignoring case and surrounding whitespace, against the
-canonical name or a recorded alias; it is not fuzzy or partial. Record the
-short forms people actually say as aliases so they resolve next time.
+On a space an entity cannot be renamed, merged or given a new alias after it is
+created, so a duplicate is permanent. Avoid creating one:
 
-1. `resolve_entity` — matches the exact canonical name or recorded alias onto
-   the entity it means. **Start here.** `not_found` means no name or alias
-   matched that exact string; it does not prove the entity is absent. Use
-   `list_entities` for the type to check before creating one. `ambiguous` means
-   the name matched more than one entity across types; disambiguate
-   `candidate_ids` with `type_hint`, or ask. Never treat it as absent. Within
-   one type, a canonical match takes precedence over an alias match and returns
-   `resolved` with `confidence: 1` and an empty `candidate_ids`.
-2. `get_entity` — one entity by id, with its canonical name, type and
-   attributes.
-3. `list_entities` — every entity of one type. The type is required; there is
-   deliberately no list-across-all-types.
+1. `resolve_entity` — without `allow_create` (refused on a space). It matches
+   exactly, ignoring case and surrounding whitespace, against the canonical
+   name or a recorded alias; it is not fuzzy. Try the name and the short forms
+   people use.
+   - `resolved` — use it. A canonical match beats an alias match within a type.
+   - `ambiguous` — the name matches more than one entity; disambiguate
+     `candidate_ids` with `type_hint`, or ask. Never treat it as absent.
+   - `not_found` — no exact match. It does not prove absence.
+2. `list_entities` for the type — check for the same thing under another name.
+   `mention_count_min` keeps entities cited by at least that many distinct
+   memories.
+3. Only then `create_entity`, with **every known short form in `aliases`** —
+   aliases can be given only at creation. A name that already exists for that
+   type returns the existing entity's id rather than a second entity.
+
+`get_entity` reads one entity by id, with its canonical name, type and
+attributes. `list_entities` requires a type; there is no list across all types.
+
+A freshly `remember`ed name can resolve `not_found` until extraction lands;
+wait on `subscribe_events` (see `brain-workspace`).
 
 ## Reading the graph
 
@@ -38,42 +47,39 @@ short forms people actually say as aliases so they resolve next time.
 |---|---|
 | `entity_relations` | the relations on one entity, without walking further |
 | `traverse_entity` | walk outward along relations — "what does this depend on" |
-| `graph` | a page of the whole workspace graph, entities and relations |
+| `graph` | a page of the whole graph, entities and relations |
 
-`traverse_entity` is the one that answers reachability questions. Prefer it
-over pulling entities back one at a time and joining them yourself.
+`traverse_entity` answers reachability questions. Prefer it over pulling
+entities back one at a time and joining them yourself. When the answer matters,
+narrow by `relation_types` for the edge kind you care about and compare: a
+narrower filter can surface paths the broad walk omitted.
 
-**Warning:** When the answer matters, do not treat one unfiltered traversal as
-the complete set. Narrow by `relation_types` for the edge kind you care about
-and compare, because a narrower filter can surface paths the broad walk omitted.
+## Refused on a space
 
-## Changing an entity
+`update_entity`, `rename_entity`, `merge_entities`, `unmerge_entity` and
+`delete_entity` are refused with `<OP> is not supported on an exact space`.
+Do not retry; tell the user the edit is not available on their space.
+`create_entity` and `create_relation` are refused when the request carries no
+subject (`… require a non-nil subject`); report that the same way.
 
-- `update_entity` replaces name, aliases and attributes **wholesale**. Send
-  every field you want to keep — anything omitted is dropped.
-- `rename_entity` gives a new canonical name and keeps the old one as an
-  alias. Use this rather than `update_entity` when only the name changed; it
-  preserves the alias that lets `resolve_entity` still find it.
+- **Wrong fact about an entity:** correct the fact, not the entity — the
+  remember-then-forget steps in `brain-memory`.
+- **Duplicates** ("Priya" and "Priya Nair"): they cannot be merged yet. Say
+  so, answer from both, and resolve by the name the user used.
+- **Wrong name or missing alias:** cannot be changed yet.
+- **An entity that should not exist:** `forget` the memories it was drawn
+  from.
 
-## Duplicates
-
-When two entities turn out to be the same thing, `merge_entities` folds one
-into the other. It is reversible: `unmerge_entity` pulls it back out.
-
-Merge when the evidence is clear — same person, same service under two names.
-When it is a guess, say so and ask, because a merged graph reads as settled
-fact to everything downstream.
-
-`delete_entity` tombstones one so it disappears from listings and stops
-resolving, but it remains reachable through `entity_relations`,
-`traverse_entity` and `graph`. It also destroys its aliases, and un-deleting
-does not recover them. Reach for it when something should never have been in
-the graph, not when two things need combining.
+Where these edits are accepted (not on a space): `update_entity` replaces
+name, aliases and attributes **wholesale**; `rename_entity` keeps the old name
+as an alias; `merge_entities` is reversible with `unmerge_entity`; and
+`delete_entity` destroys aliases for good. Merge only on clear evidence — a
+merged graph reads as settled fact to everything downstream.
 
 ## Relations
 
 Typed edges between entities live in `brain-knowledge` —
-`create_relation`, `supersede_relation`, `delete_relation`, `get_relation`.
+`create_relation`, `get_relation`, and the edits refused on a space.
 Edges between **memories** (`caused`, `followed_by`) are `link` and `unlink`
-here, and they are a different thing: a memory edge records sequence or cause
-between two things that happened, not a fact about two objects.
+here: a memory edge records sequence or cause between two things that
+happened, not a fact about two objects.

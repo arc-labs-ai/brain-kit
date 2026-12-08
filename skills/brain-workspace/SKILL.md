@@ -1,48 +1,59 @@
 ---
 name: brain-workspace
-description: Identity, sessions, spaces and query diagnostics for the Brain memory database. Use when a recall comes back empty and the workspace is in doubt, when the user asks which account or namespace is connected, when attributing writes to a session, when checking whether an LLM provider key is configured, or when a query is slow or returning something surprising and the plan or stage costs would explain it. Triggers on "which workspace", "wrong namespace", "why is this empty", "what did that cost", "why did recall return that", "provider key", "session", "space". Part of the Brain memory database; see brain-memory for the core store and recall loop.
+description: Identity, spaces, sessions, provider keys and query diagnostics for the Brain memory database. Use when a recall comes back empty and the space is in doubt, when the user asks which account, namespace or space is connected, when attributing writes to a session, when checking or installing an LLM provider key, or when a query returns something surprising and the plan would explain it. Triggers on "which workspace", "wrong namespace", "wrong space", "why is this empty", "what did that cost", "why did recall return that", "provider key", "session", "space". Part of the Brain memory database; see brain-memory for the core store and recall loop.
 ---
 
 # Brain workspace
 
 What to reach for when the memory tools are connected but not behaving — and
-the tools for attributing writes and reading what a query actually did.
+the tools for attributing writes and reading what a query did.
 
-## An empty recall is usually the wrong workspace
+## An empty recall is usually the wrong space
 
-A key is bound to one **namespace** and one **space**. A recall against the
-wrong one returns `none`, which is indistinguishable from "nothing is stored"
-unless you check.
+Each project's memory lives in its own space inside a **namespace**. The
+connection picks the space: a space key is bound to one, and a namespace key
+names it per request with the `X-Brain-Space` header the client sends,
+creating it on first use. A recall against the wrong space returns empty
+`memories`, which reads like "nothing is stored" unless you check.
 
 1. `whoami` — the namespace and space this connection runs as. **First stop
    whenever a recall is unexpectedly empty.**
-2. `list_spaces` — the spaces this credential can see, with when each was
-   last active. A space with recent activity that is not the one `whoami`
-   reports is the likely answer.
+2. `space not found` — the space was never created. Call `create_space` once
+   (idempotent; it reports `created` and the space's stats), then retry.
+3. Still empty — check that writes carried a `subject` (see `brain-memory`);
+   without one, the entity and graph tools stay empty even when `recall`
+   finds the text.
+
+`list_spaces` reads the namespace store's registry, not the spaces created with
+`create_space`. Do not use it to diagnose a space.
 
 ## What this deployment can do
 
 - `capabilities` — limits, enabled extractor tiers, what this deployment
   supports. Check before assuming a feature exists.
-- `llm_credential_status` — whether this workspace has an LLM provider key,
-  and which provider. Extraction depends on it; without one, `remember`
-  stores prose and draws few facts from it.
-- `verify_llm_credential` — re-checks the key by asking the provider. Use
-  when extraction has stopped working and the key is the suspect.
+- `llm_credential_status` — whether a provider key is registered, and for
+  which provider. Extraction depends on it; without one, writes are refused.
+- `verify_llm_credential` — re-checks the registered key with the provider.
+  Use when extraction has stopped working and the key is the suspect.
+- `test_llm_credential` — checks a key without storing it.
+- `put_llm_credential` — registers a key, taking the **name** of an
+  environment variable, never the key itself. Registration needs a
+  confidential connection; a `501` means the deployment cannot accept it.
+- `delete_llm_credential` — removes the key; every later write is refused
+  until one is registered again. Confirm with the user first.
 
 ## Sessions
 
-A session is recorded on each write and appears in the session's
+A session is recorded on each write and counted in the session's
 `memory_count`. It does not separate memories on the read surface:
-`list_memories`, `recall`, `graph`, `list_statements` and `inspect_memory` do
-not take a session. `explain_query` and `trace_query` accept `sessions` and
-use it; `subscribe_events` accepts `sessions` but does not filter by it.
+`list_memories`, `recall`, `graph`, `list_statements` and `inspect_memory`
+take no session and answer from the caller's own space only.
 
 | | |
 |---|---|
 | `create_session` | provision one to attribute writes to |
-| `list_sessions` | sessions in this workspace, newest activity first |
-| `delete_session` | retire one — soft by default, leaving its memories |
+| `list_sessions` | sessions in this space, newest activity first |
+| `delete_session` | refused on a space (`SESSION_DELETE is not supported on an exact space`) |
 
 Create one when you need to count or trace writes for a project or run. A
 session is not a way to list or recall that run's memories back. A run with
@@ -57,41 +68,38 @@ session. Put the human-readable name in `title`; the id carries no name.
 
 `brain-kit` → first 13 hex digits of `SHA-256("brain-kit")`, read as an integer: `2262280137980493`
 
+## Refused on a space
+
+`delete_session`, `delete_space` and `encode_vector` are refused with
+`<OP> is not supported on an exact space`, and `recall` with
+`scope: "namespace"` is refused (`recall requires exactly one space`). Do not
+retry; tell the user what was not done. In particular, a space cannot be
+erased from here: say that nothing was deleted.
+
 ## Durable now, derived later
 
-`remember` acknowledges after the memory is durable and recallable by text. In
-one measured write, acknowledgement took 55 ms; resolving a name from that
-text at t+0.1 s returned `not_found`, then four `stage_completed` events
-arrived at t+5.1 s and the same name resolved. The entities, statements and
-edges are derived a few seconds after the memory itself.
+`remember` acknowledges after the memory is durable and recallable by text.
+The entities, statements and edges are derived shortly after, so a name
+resolved immediately can return `not_found` and then resolve. Timing varies
+with load and the provider: wait on events, not a fixed delay. Space writes
+run the extractor only, so expect few `stage_completed` events per write.
 
-`subscribe_events` reports those derivation stages. Pass the memory id to
-watch one write rather than the whole workspace. This is why the natural
-mistake — writing, immediately asking the entity or graph tools about it, and
-reading `not_found` as “it did not work” — is a timing issue, not a fault.
-
-Two details matter when polling: `from_lsn` re-delivers the event it names
-rather than resuming after it, so each poll sees one duplicate; the `sessions`
-filter does not filter at all, while the `memories` filter works correctly.
+`subscribe_events` reports those stages. Pass the memory id to watch one write
+rather than the whole space. When polling, `from_lsn` re-delivers the event it
+names rather than resuming after it, so each poll sees one duplicate; the
+`sessions` filter does not filter at all, while `memories` works.
 
 ## Why a query did that
 
-- `explain_query` — the plan Brain **would** use, and what it expects to cost.
-  No execution.
-- `trace_query` — runs it and reports what each stage **actually** cost.
-
-Use `explain_query` when a query returns something surprising and you want to
-know which stage decided it. Use `trace_query` when it is slow and you need
-the stage that is responsible. Note that `trace_query` executes — it is not
-free, and it is not a dry run.
+- `explain_query` — the plan Brain **would** use for this space, and what it
+  expects to cost. No execution. Use it when a recall returns something
+  surprising.
+- `trace_query` — runs a query and reports stage costs, but against the
+  namespace store, not the space. Do not rely on it for a space; use
+  `recall` with `include_trace: true` to see one recall's pipeline.
 
 ## Standing instructions
 
-`materialize_directives` renders this workspace's stored directives — the
-standing instructions it holds. Read them when behaviour should be shaped by
-what the user has told Brain to always do, rather than by what you can recall
-about a single question. It currently returns `total_candidates: 0` and the
-block `(no procedural statements stored for this space yet)`, even in a
-workspace with current `directive` statements.
-Meanwhile, read those statements with `list_statements` filtered to the
-`directive` kind; that tool is documented in `brain-knowledge`.
+`materialize_directives` reads the namespace store, not the space, so it does
+not see a space's directives. Read them with `list_statements` filtered to the
+`directive` kind (see `brain-knowledge`).

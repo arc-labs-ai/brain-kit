@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.0](https://github.com/arc-labs-ai/brain-kit/compare/v0.1.1...v0.2.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **plugin:** the Claude Code plugin has one `brain_url` setting, required and with no default, for both the memory hooks and the MCP tools. It replaces `backend_url` and `mcp_url`, which are gone: an existing install must set `brain_url` (`connect` writes it).
+* **plugin:** `api_key` must be a namespace key with `space:create`. Each project gets its own space in that namespace, and the user's personal facts go to a personal space in it.
+* **connect:** there is no default backend. `connect` needs `--backend <url>`, `--local` for `http://localhost:8080`, or `BRAIN_MCP_BACKEND_URL`.
+
+### Features
+
+* **plugin:** automatic memory hooks: recall at session start and on each prompt, "remember …" saved from the prompt, and facts distilled from the session, each stored once in the project or personal space, with a bounded retry queue while Brain is unreachable.
+* **plugin:** one space per project, from `.brain/project`, the git remote, the first commit, or the folder; `/brain-pin` writes `.brain/project` so a team shares the space.
+* **plugin:** a `subject` setting names the user id memories are filed under, the same on every machine; empty uses a hash of `git config user.email`.
+* **plugin:** the MCP tools run as brain-mcp on stdio against `brain_url`, in the same space and subject as the hooks.
+* **cli:** `--local` connects to the local stack at `http://localhost:8080`.
+
 ## [0.1.1](https://github.com/arc-labs-ai/brain-kit/compare/v0.1.0...v0.1.1) (2026-11-06)
 
 

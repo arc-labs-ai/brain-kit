@@ -9,7 +9,6 @@
 export {
   connect,
   type ConnectOptions,
-  DEFAULT_BACKEND,
   defaultMachineName,
   specFor,
 } from "./connect.js";
