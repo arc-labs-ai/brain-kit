@@ -24,12 +24,7 @@ import {
 } from "./run.js";
 import type { ClientTarget, ServerSpec } from "./targets.js";
 
-/**
- * The npm package run by a **self-hosted** install.
- *
- * Only reached on the stdio path. The normal install writes a remote server
- * and runs nothing locally.
- */
+/** The npm package used by local stdio installs. */
 export const SERVER_PACKAGE = "@brain-db/mcp";
 
 /**
@@ -38,7 +33,7 @@ export const SERVER_PACKAGE = "@brain-db/mcp";
  */
 export const SERVER_PACKAGE_RANGE = "^0.4.3";
 
-/** The npx package spec used to launch the self-hosted server. */
+/** The npx package spec used to launch the local MCP server. */
 export function serverPackageSpec(): string {
   return `${SERVER_PACKAGE}@${SERVER_PACKAGE_RANGE}`;
 }
@@ -138,6 +133,40 @@ export function detect(target: ClientTarget): boolean {
     return available(writer.bin);
   }
   return false;
+}
+
+function stdioForRemote(
+  spec: Extract<ServerSpec, { transport: "http" }>,
+): Extract<ServerSpec, { transport: "stdio" }> {
+  return {
+    transport: "stdio",
+    name: spec.name,
+    command: "npx",
+    args: ["-y", serverPackageSpec(), "--stdio"],
+    env: {
+      BRAIN_MCP_BACKEND_URL: spec.backendUrl,
+      BRAIN_MCP_API_KEY: spec.apiKey,
+      ...(spec.space === undefined ? {} : { BRAIN_SPACE: spec.space }),
+    },
+  };
+}
+
+/**
+ * Configure an app for a connect grant. Claude Desktop receives hosted grants
+ * over local stdio. Other apps use the supplied spec with {@link install}.
+ */
+export function installForConnect(
+  target: ClientTarget,
+  spec: ServerSpec,
+  dryRun: boolean,
+): Outcome {
+  return install(
+    target,
+    target.id === "claude-desktop" && spec.transport === "http"
+      ? stdioForRemote(spec)
+      : spec,
+    dryRun,
+  );
 }
 
 /** Configure `target` for `spec`. */

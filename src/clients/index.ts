@@ -32,6 +32,7 @@ export {
   BEARER_ENV_VAR,
   detect,
   install,
+  installForConnect,
   inspect,
   MARKETPLACE,
   MARKETPLACE_SOURCE,

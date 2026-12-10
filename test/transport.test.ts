@@ -1,13 +1,4 @@
-/**
- * The transport decision.
- *
- * Brain hosts the MCP server, so a client holds a URL and a key and runs no
- * local process. These tests exist because the first implementation assumed
- * the opposite — it wrote `npx -y @brain-db/mcp --stdio` into every client —
- * and nothing failed loudly: the configs were valid, the installs reported
- * success, and every user paid a cold `npx` to run a build that only their own
- * machine had.
- */
+/** Transport selection and the config written for each transport. */
 
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +9,7 @@ import {
   SERVER_PACKAGE,
   type ServerSpec,
   install,
+  installForConnect,
   readServer,
   targetById,
 } from "../src/clients/index.js";
@@ -225,6 +217,19 @@ describe("writing a remote server into a JSON client", () => {
     expect(readFileSync(config.path, "utf8")).not.toContain("serverUrl");
   });
 
+  it("installs a hosted grant for Cursor over HTTP with the approved space", () => {
+    const target = redirect("cursor");
+    const outcome = installForConnect(target, { ...REMOTE, space: "approved" }, false);
+    expect(outcome.status).toBe("configured");
+    expect(readServer(configOf(target), "brain")).toStrictEqual({
+      url: REMOTE.url,
+      headers: {
+        Authorization: `Bearer ${REMOTE.apiKey}`,
+        "X-Brain-Space": "approved",
+      },
+    });
+  });
+
   it("recognises a remote entry as configured", () => {
     // `readServer`'s guard originally required `command`, so a perfectly good
     // remote install read back as "not set up here".
@@ -244,5 +249,20 @@ describe("writing a remote server into a JSON client", () => {
     expect(outcome.detail).toContain("https://mcp.example.test/mcp");
 
     expect(readServer(configOf(target), "brain")).toBeUndefined();
+  });
+
+  it("installs a hosted grant for Claude Desktop over stdio with the approved space", () => {
+    const target = redirect("claude-desktop");
+    const outcome = installForConnect(target, { ...REMOTE, space: "approved" }, false);
+    expect(outcome.status).toBe("configured");
+    expect(readServer(configOf(target), "brain")).toEqual({
+      command: "npx",
+      args: ["-y", serverPackageSpec(), "--stdio"],
+      env: {
+        BRAIN_MCP_BACKEND_URL: REMOTE.backendUrl,
+        BRAIN_MCP_API_KEY: REMOTE.apiKey,
+        BRAIN_SPACE: "approved",
+      },
+    });
   });
 });

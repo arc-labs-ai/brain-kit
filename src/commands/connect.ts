@@ -8,10 +8,7 @@
  *
  * ## The order is the design
  *
- * Nothing is written until the credential is in hand. A half-configured
- * machine is worse than an unconfigured one: the failure arrives later,
- * somewhere else, as a broken tool inside an agent turn rather than as an
- * error at the moment of setup.
+ * App configuration is written only after a grant has been accepted.
  *
  * ## What the human sees, and why
  *
@@ -21,8 +18,7 @@
  * terminal the person is actually looking at, not buried under the URL.
  */
 
-import { randomUUID } from "node:crypto";
-import { hostname, userInfo } from "node:os";
+import { homedir, hostname, userInfo } from "node:os";
 import {
   BEARER_ENV_VAR,
   type ClientTarget,
@@ -45,6 +41,7 @@ import {
   type Grant,
   type Session,
 } from "../connect/index.js";
+import { machineIdFor } from "../connect/machine-id.js";
 import {
   type Mark,
   callout,
@@ -127,9 +124,19 @@ export async function connect(options: ConnectOptions): Promise<number> {
     return 1;
   }
 
-  const grant = options.apiKey
-    ? await directGrant(options)
-    : await handoff(options, present);
+  let grant: Grant | number;
+  try {
+    if (options.apiKey) {
+      grant = await directGrant(options);
+      if (typeof grant === "number") return grant;
+      machineIdFor(homedir(), options.dryRun);
+    } else {
+      const machineId = machineIdFor(homedir(), options.dryRun);
+      grant = await handoff(options, present, machineId);
+    }
+  } catch (err) {
+    return fail(err);
+  }
   if (typeof grant === "number") return grant;
 
   // What arrived. The key is masked rather than hidden entirely: seeing a
@@ -260,6 +267,7 @@ function markOf(status: Outcome["status"]): Mark {
 async function handoff(
   options: ConnectOptions,
   present: ClientTarget[],
+  machineId: string,
 ): Promise<Grant | number> {
   const client = new ConnectClient({ backendUrl: options.backendUrl });
 
@@ -267,7 +275,7 @@ async function handoff(
   try {
     session = await client.begin({
       machine: options.machine,
-      machineId: randomUUID(),
+      machineId,
       clients: present.map((t) => t.id),
     });
   } catch (err) {
@@ -331,7 +339,7 @@ async function handoff(
     case "denied":
       problem(
         "Declined in the browser.",
-        "No key was created and nothing on this machine was changed.",
+        "No key was created and no app configuration changed.",
       );
       return 1;
     case "expired":
@@ -601,7 +609,7 @@ function fail(err: unknown): number {
       : undefined;
   problem(message, remedy);
   say();
-  say(`  ${dim("Nothing on this machine was changed.")}`);
+  say(`  ${dim("No app configuration changed.")}`);
   return 1;
 }
 
