@@ -7,6 +7,7 @@ import {
 } from "../src/connect/session.js";
 
 const BACKEND = "https://api.example.test";
+const MACHINE_ID = "b4c75ff9-e2b1-4b90-9575-c63c51e40279";
 
 /**
  * The reconnect wait, replaced.
@@ -125,21 +126,48 @@ describe("parsing a claim response", () => {
   });
 
   it("has no space when the server reported none", () => {
-    const grant = parseGrant({ api_key: "k", namespace: "n" }, "https://fallback.test");
-    expect(grant.space).toBeUndefined();
+    const grant = parseGrant(
+      { api_key: "k", namespace: "n", space: null },
+      "https://fallback.test",
+    );
+    expect(grant.space).toBeNull();
   });
 
   it("falls back to the address we dialled for the backend", () => {
-    const grant = parseGrant({ api_key: "k", namespace: "n" }, "https://fallback.test");
+    const grant = parseGrant(
+      { api_key: "k", namespace: "n", space: null },
+      "https://fallback.test",
+    );
     expect(grant.backendUrl).toBe("https://fallback.test");
   });
 
   /** Configuring a client with no key is the failure this prevents. */
   it("refuses a response with no key", () => {
-    expect(() => parseGrant({ namespace: "n" }, BACKEND)).toThrow(ConnectError);
-    expect(() => parseGrant({ api_key: "", namespace: "n" }, BACKEND)).toThrow(
+    expect(() => parseGrant({ namespace: "n", space: null }, BACKEND)).toThrow(
       ConnectError,
     );
+    expect(() =>
+      parseGrant({ api_key: "", namespace: "n", space: null }, BACKEND),
+    ).toThrow(ConnectError);
+  });
+});
+
+describe("claim space validation", () => {
+  it.each([
+    ["omitted", {}],
+    ["empty", { space: "" }],
+    ["whitespace", { space: " \t" }],
+    ["numeric", { space: 42 }],
+  ])("refuses an invalid claim space (%s)", async (_case, selector) => {
+    const { fetch } = stubFetch([
+      () => json({ api_key: "k", namespace: "n", ...selector }),
+    ]);
+    const client = new ConnectClient({ backendUrl: BACKEND, fetch, delay: noWait });
+
+    await expect(client.claim(parseSession(SESSION_BODY))).rejects.toMatchObject({
+      kind: "malformed",
+      message: expect.stringContaining('"space"'),
+    });
   });
 });
 
@@ -150,8 +178,21 @@ describe("the secret", () => {
       () => json(GRANT_BODY),
     ]);
     const client = new ConnectClient({ backendUrl: BACKEND, fetch, delay: noWait });
-    const session = await client.begin({ machine: "laptop", clients: [] });
+    const session = await client.begin({
+      machine: "laptop",
+      machineId: MACHINE_ID,
+      clients: [],
+    });
     await client.claim(session);
+
+    const begin = calls[0];
+    expect(begin?.url).toBe(`${BACKEND}/v1/connect/sessions`);
+    expect(begin?.init.method).toBe("POST");
+    expect(JSON.parse(String(begin?.init.body))).toStrictEqual({
+      machine: "laptop",
+      machine_id: MACHINE_ID,
+      clients: [],
+    });
 
     const claim = calls[1];
     expect(claim?.url).not.toContain(SESSION_BODY.session_secret);
@@ -308,7 +349,7 @@ describe("failures a caller has to branch on", () => {
       const { fetch } = stubFetch([() => json({ detail: "x" }, status)]);
       const client = new ConnectClient({ backendUrl: BACKEND, fetch, delay: noWait });
       await expect(
-        client.begin({ machine: "laptop", clients: [] }),
+        client.begin({ machine: "laptop", machineId: MACHINE_ID, clients: [] }),
         `status ${status}`,
       ).rejects.toMatchObject({ kind });
     }
@@ -323,7 +364,11 @@ describe("failures a caller has to branch on", () => {
       "this session's credential has already been collected — if that was not you, revoke the key in the dashboard";
     const { fetch } = stubFetch([() => json(SESSION_BODY), () => json({ detail }, 409)]);
     const client = new ConnectClient({ backendUrl: BACKEND, fetch, delay: noWait });
-    const session = await client.begin({ machine: "laptop", clients: [] });
+    const session = await client.begin({
+      machine: "laptop",
+      machineId: MACHINE_ID,
+      clients: [],
+    });
     await expect(client.claim(session)).rejects.toThrow(/revoke the key/);
   });
 
@@ -334,8 +379,8 @@ describe("failures a caller has to branch on", () => {
       },
     ]);
     const client = new ConnectClient({ backendUrl: BACKEND, fetch, delay: noWait });
-    await expect(client.begin({ machine: "laptop", clients: [] })).rejects.toThrow(
-      new RegExp(BACKEND),
-    );
+    await expect(
+      client.begin({ machine: "laptop", machineId: MACHINE_ID, clients: [] }),
+    ).rejects.toThrow(new RegExp(BACKEND));
   });
 });

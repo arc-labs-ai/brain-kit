@@ -29,7 +29,7 @@ import type { Grant } from "../src/connect/session.js";
 const GRANT: Grant = {
   apiKey: "brain_sk_test",
   namespace: "acme",
-  space: undefined,
+  space: null,
   backendUrl: "https://api.example.test",
   mcpUrl: "https://mcp.example.test/mcp",
 };
@@ -150,6 +150,7 @@ describe("parseGrant", () => {
       {
         api_key: "k",
         namespace: "n",
+        space: null,
         backend_url: "https://api.example.test",
         mcp_url: "https://mcp.example.test/mcp",
       },
@@ -163,7 +164,12 @@ describe("parseGrant", () => {
     // configuration. Defaulting it here would send a self-hoster's clients to
     // somebody else's server.
     const grant = parseGrant(
-      { api_key: "k", namespace: "n", backend_url: "https://api.example.test" },
+      {
+        api_key: "k",
+        namespace: "n",
+        space: null,
+        backend_url: "https://api.example.test",
+      },
       "https://fallback.test",
     );
     expect(grant.mcpUrl).toBeUndefined();

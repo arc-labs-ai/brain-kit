@@ -21,6 +21,7 @@
  * terminal the person is actually looking at, not buried under the URL.
  */
 
+import { randomUUID } from "node:crypto";
 import { hostname, userInfo } from "node:os";
 import {
   BEARER_ENV_VAR,
@@ -266,6 +267,7 @@ async function handoff(
   try {
     session = await client.begin({
       machine: options.machine,
+      machineId: randomUUID(),
       clients: present.map((t) => t.id),
     });
   } catch (err) {
@@ -437,7 +439,7 @@ async function directGrant(options: ConnectOptions): Promise<Grant | number> {
   const announced = await deployment(options.backendUrl);
   const base = {
     apiKey,
-    space: undefined as string | undefined,
+    space: null,
     /* The deployment's own public name wins over the address we happened to
        dial — behind a load balancer the two differ, and a client must be given
        the one that resolves from anywhere. This is what the handoff already
@@ -473,7 +475,7 @@ async function directGrant(options: ConnectOptions): Promise<Grant | number> {
     );
     return 1;
   }
-  return { ...base, namespace: identity.namespace, space: identity.space };
+  return { ...base, namespace: identity.namespace, space: identity.space ?? null };
 }
 
 /** What a deployment said about itself, if it said anything. */

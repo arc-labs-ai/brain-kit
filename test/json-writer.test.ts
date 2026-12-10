@@ -1,14 +1,19 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  readlinkSync,
+  renameSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type ConfigFile,
   WriteError,
@@ -16,6 +21,11 @@ import {
   readServer,
   removeServer,
 } from "../src/clients/json.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, renameSync: vi.fn(fs.renameSync) };
+});
 
 const ENTRY = {
   command: "npx",
@@ -50,9 +60,57 @@ describe("writing into a config that does not exist yet", () => {
     mergeServer(file, "brain", ENTRY);
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
+
+  it("creates a nested config with an owner-only parent", () => {
+    const parent = join(dir, "editor", "config");
+    const nested = { ...file, path: join(parent, "mcp.json") };
+    mergeServer(nested, "brain", ENTRY);
+    expect(readServer(nested, "brain")).toEqual(ENTRY);
+    if (process.platform !== "win32") {
+      expect(statSync(parent).mode & 0o777).toBe(0o700);
+    }
+  });
 });
 
 describe("writing into someone's existing config", () => {
+  it("preserves a config symlink and replaces its backing file", () => {
+    const backing = join(dir, "shared.json");
+    writeFileSync(backing, JSON.stringify({ mcpServers: {} }));
+    if (process.platform !== "win32") chmodSync(backing, 0o644);
+    symlinkSync("shared.json", path, "file");
+
+    mergeServer(file, "brain", ENTRY);
+
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(path)).toBe("shared.json");
+    expect(readServer({ ...file, path: backing }, "brain")).toEqual(ENTRY);
+    if (process.platform !== "win32") {
+      expect(statSync(backing).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("keeps the original bytes and removes the temp when rename is denied", async () => {
+    const original = JSON.stringify({ mcpServers: {}, keep: 1 });
+    writeFileSync(path, original);
+    const denied = Object.assign(new Error("rename denied"), { code: "EACCES" });
+    const rename = vi.mocked(renameSync);
+    const { renameSync: actualRename } =
+      await vi.importActual<typeof import("node:fs")>("node:fs");
+    rename.withImplementation(
+      (from, to) => {
+        if (to === path) throw denied;
+        actualRename(from, to);
+      },
+      () => {
+        expect(() => mergeServer(file, "brain", ENTRY)).toThrow(
+          expect.objectContaining({ code: "EACCES" }),
+        );
+      },
+    );
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(readdirSync(dir).sort()).toEqual(["mcp.json", "mcp.json.brain-backup"]);
+  });
+
   it("keeps their other servers and their unrelated settings", () => {
     writeFileSync(
       path,

@@ -2,12 +2,13 @@
 // @ts-check
 /**
  * The plugin's MCP server: brain-mcp on stdio, started with the same Brain,
- * key, space and subject the hooks use.
+ * key and subject the hooks use.
  *
- * The space is the project containing `CLAUDE_PROJECT_DIR` (else the working
- * directory), resolved by the hooks' own resolver; outside any project it is
- * the user's personal space. A folder outside git gets its project space
- * here if it has none yet, because the MCP server may store into it.
+ * The MCP child uses the configured fixed space when set, otherwise it uses
+ * the project-folder resolver. The resolver uses the project containing
+ * CLAUDE_PROJECT_DIR (or the working directory if unset) and falls back to the
+ * user's personal space outside any project. It claims a project space for a
+ * folder outside git because the MCP server may store into it.
  *
  * Without a Brain URL or key it exits 1 with the reason on stderr, which
  * Claude Code shows as the server failing to start.
@@ -35,11 +36,14 @@ if (cfg.backendUrl === "" || cfg.apiKey === "") {
 
 const home = process.env.HOME || undefined;
 const subject = resolveSubject(cfg.subject, { home });
-const project = resolveProject(
-  { cwd: undefined, projectDir: process.env.CLAUDE_PROJECT_DIR || process.cwd() },
-  { dataDir: cfg.dataDir, home },
-);
-const space = claimProjectSpace(project, cfg.dataDir) ?? personalSpace(subject);
+let space = process.env.CLAUDE_PLUGIN_OPTION_BRAIN_SPACE;
+if (!space?.trim()) {
+  const project = resolveProject(
+    { cwd: undefined, projectDir: process.env.CLAUDE_PROJECT_DIR || process.cwd() },
+    { dataDir: cfg.dataDir, home },
+  );
+  space = claimProjectSpace(project, cfg.dataDir) ?? personalSpace(subject);
+}
 
 /** @type {NodeJS.ProcessEnv} */
 const env = { ...process.env };

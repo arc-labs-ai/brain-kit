@@ -1,0 +1,82 @@
+import { execFileSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+
+const launcher = join(__dirname, "../../clients/claude-code/hooks/brain/mcp-server.mjs");
+
+let root: string;
+
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), "brain-mcp-launcher-")));
+  for (const dir of ["bin", "home", "project", "data", "temp"]) {
+    mkdirSync(join(root, dir));
+  }
+  writeFileSync(
+    join(root, "bin", "npx"),
+    `#!/usr/bin/env node
+console.log(JSON.stringify({
+  space: process.env.BRAIN_SPACE,
+  scrubbed: !Object.hasOwn(process.env, "CLAUDE_PLUGIN_OPTION_BRAIN_SPACE"),
+}));
+`,
+    { mode: 0o700 },
+  );
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+function launch(option: string): { space: string; scrubbed: boolean } {
+  const stdout = execFileSync(process.execPath, [launcher], {
+    cwd: join(root, "home"),
+    env: {
+      HOME: join(root, "home"),
+      PATH: [join(root, "bin"), process.env.PATH].join(delimiter),
+      TMPDIR: join(root, "temp"),
+      GIT_CEILING_DIRECTORIES: root,
+      CLAUDE_PROJECT_DIR: join(root, "project"),
+      CLAUDE_PLUGIN_DATA: join(root, "data"),
+      CLAUDE_PLUGIN_OPTION_BRAIN_URL: "http://localhost:8080",
+      CLAUDE_PLUGIN_OPTION_API_KEY: "fixture-key",
+      CLAUDE_PLUGIN_OPTION_SUBJECT: "fixture-user",
+      CLAUDE_PLUGIN_OPTION_BRAIN_SPACE: option,
+    },
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  return JSON.parse(stdout);
+}
+
+it("passes the fixed space without claiming a folder mapping", () => {
+  expect(launch("approved")).toEqual({ space: "approved", scrubbed: true });
+  expect(readdirSync(join(root, "data"))).toEqual([]);
+});
+
+it.each([
+  ["empty", ""],
+  ["whitespace-only", " \t "],
+])("uses project-folder routing for an %s option", (_label, option) => {
+  expect(launch(option)).toEqual({
+    space: expect.stringMatching(/^project-[0-9a-f]{12}$/),
+    scrubbed: true,
+  });
+});
+
+it("reuses the project-folder space on a second launch", () => {
+  const first = launch("");
+  expect(first).toEqual({
+    space: expect.stringMatching(/^project-[0-9a-f]{12}$/),
+    scrubbed: true,
+  });
+  expect(launch("")).toEqual(first);
+});

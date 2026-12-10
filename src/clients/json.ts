@@ -21,16 +21,7 @@
  * endpoint is under the wrong field, parses, loads and serves nothing.
  */
 
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import {
   type FormattingOptions,
   type JSONPath,
@@ -41,6 +32,7 @@ import {
   parse,
   printParseErrorCode,
 } from "jsonc-parser";
+import { writeOwnerOnly } from "../fs/atomic.js";
 
 /**
  * A **remote** MCP server entry, as one of these files spells it.
@@ -138,9 +130,7 @@ export class WriteError extends Error {
  * - **The write is atomic** — temp file then rename — so an interrupted write
  *   cannot leave a half-serialised config that the client then refuses to
  *   load.
- * - **The file ends up `0600`.** It now contains an API key. The clients
- *   themselves are inconsistent about this, and a credential in a
- *   world-readable file in a home directory is worth one `chmod`.
+ * - **The published file has mode `0600` on POSIX.** It can contain an API key.
  */
 export function mergeServer(
   file: ConfigFile,
@@ -162,7 +152,7 @@ export function mergeServer(
     servers === undefined && Object.hasOwn(existing, key)
       ? edit(text, [key], { [name]: entry })
       : edit(text, [key, name], entry);
-  writeAtomic(path, next);
+  writeOwnerOnly(path, next);
   return { path, replaced, backup };
 }
 
@@ -175,7 +165,7 @@ export function removeServer(file: ConfigFile, name: string): boolean {
   const servers = asRecord(existing[key]);
   if (!servers || !Object.hasOwn(servers, name)) return false;
   backupOnce(path);
-  writeAtomic(path, edit(text, [key, name], undefined));
+  writeOwnerOnly(path, edit(text, [key, name], undefined));
   return true;
 }
 
@@ -345,23 +335,6 @@ function backupOnce(path: string): string {
  */
 export function backupPath(path: string): string {
   return `${path}.brain-backup`;
-}
-
-/** Write via a temp file and rename, then lock the permissions down. */
-function writeAtomic(path: string, contents: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const temp = join(dirname(path), `.${basename(path)}.brain-tmp`);
-  writeFileSync(temp, contents, { encoding: "utf8", mode: 0o600 });
-  renameSync(temp, path);
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    // A filesystem that does not do POSIX modes. The content is still right.
-  }
-}
-
-function basename(path: string): string {
-  return path.slice(path.lastIndexOf("/") + 1);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

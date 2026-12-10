@@ -26,6 +26,7 @@
         "CLAUDE_PLUGIN_OPTION_BRAIN_URL": "${user_config.brain_url}",
         "CLAUDE_PLUGIN_OPTION_API_KEY": "${user_config.api_key}",
         "CLAUDE_PLUGIN_OPTION_SUBJECT": "${user_config.subject}",
+        "CLAUDE_PLUGIN_OPTION_BRAIN_SPACE": "${user_config.brain_space}",
         "CLAUDE_PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}"
       }
     }
@@ -48,6 +49,12 @@
       "type": "string",
       "title": "Your user id",
       "description": "The id Brain files your memories under, the same on every machine. Leave empty to use a hash of your git user.email (the email itself is never sent).",
+      "default": ""
+    },
+    "brain_space": {
+      "type": "string",
+      "title": "Brain space",
+      "description": "Fixed space for the Brain MCP server. Leave empty for project-folder routing.",
       "default": ""
     }
   },

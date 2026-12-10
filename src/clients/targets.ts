@@ -39,6 +39,7 @@ export type RemoteSpec = {
   /** The hosted endpoint, as the issuing deployment named it. */
   url: string;
   apiKey: string;
+  space?: string;
   /** The API base. Carried for the Claude Code plugin, which stores both. */
   backendUrl: string;
 };
@@ -88,14 +89,14 @@ export type Writer =
  */
 function plainEntry(spec: ServerSpec): ServerEntry {
   return spec.transport === "http"
-    ? { url: spec.url, headers: bearer(spec.apiKey) }
+    ? { url: spec.url, headers: remoteHeaders(spec) }
     : { command: spec.command, args: spec.args, env: spec.env };
 }
 
 /** VS Code names the transport in the entry: `http` or `stdio`. */
 function vscodeEntry(spec: ServerSpec): ServerEntry {
   return spec.transport === "http"
-    ? { type: "http", url: spec.url, headers: bearer(spec.apiKey) }
+    ? { type: "http", url: spec.url, headers: remoteHeaders(spec) }
     : { type: "stdio", command: spec.command, args: spec.args, env: spec.env };
 }
 
@@ -107,7 +108,7 @@ function vscodeEntry(spec: ServerSpec): ServerEntry {
  */
 function geminiEntry(spec: ServerSpec): ServerEntry {
   return spec.transport === "http"
-    ? { httpUrl: spec.url, headers: bearer(spec.apiKey) }
+    ? { httpUrl: spec.url, headers: remoteHeaders(spec) }
     : { command: spec.command, args: spec.args, env: spec.env };
 }
 
@@ -122,7 +123,7 @@ function geminiEntry(spec: ServerSpec): ServerEntry {
  */
 function clineEntry(spec: ServerSpec): ServerEntry {
   return spec.transport === "http"
-    ? { type: "streamableHttp", url: spec.url, headers: bearer(spec.apiKey) }
+    ? { type: "streamableHttp", url: spec.url, headers: remoteHeaders(spec) }
     : { command: spec.command, args: spec.args, env: spec.env };
 }
 
@@ -136,7 +137,7 @@ function clineEntry(spec: ServerSpec): ServerEntry {
 function copilotEntry(spec: ServerSpec): ServerEntry {
   const tools = ["*"];
   return spec.transport === "http"
-    ? { type: "http", url: spec.url, headers: bearer(spec.apiKey), tools }
+    ? { type: "http", url: spec.url, headers: remoteHeaders(spec), tools }
     : {
         type: "local",
         command: spec.command,
@@ -146,8 +147,11 @@ function copilotEntry(spec: ServerSpec): ServerEntry {
       };
 }
 
-function bearer(apiKey: string): Record<string, string> {
-  return { Authorization: `Bearer ${apiKey}` };
+function remoteHeaders(spec: RemoteSpec): Record<string, string> {
+  return {
+    Authorization: `Bearer ${spec.apiKey}`,
+    ...(spec.space === undefined ? {} : { "X-Brain-Space": spec.space }),
+  };
 }
 
 /**

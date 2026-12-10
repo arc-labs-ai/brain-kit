@@ -48,7 +48,7 @@ export type Session = {
 export type Grant = {
   apiKey: string;
   namespace: string;
-  space: string | undefined;
+  space: string | null;
   backendUrl: string;
   /**
    * The hosted MCP endpoint, when the issuing deployment runs one.
@@ -192,10 +192,15 @@ export class ConnectClient {
   /** Open a session for this machine. */
   async begin(input: {
     machine: string;
+    machineId: string;
     clients: string[];
   }): Promise<Session> {
     const response = await this.send("POST", "/v1/connect/sessions", {
-      body: input,
+      body: {
+        machine: input.machine,
+        machine_id: input.machineId,
+        clients: input.clients,
+      },
     });
     return parseSession(await this.json(response));
   }
@@ -496,7 +501,7 @@ type SessionWire = {
 type GrantWire = {
   api_key: string;
   namespace: string;
-  space?: string | null;
+  space: string | null;
   backend_url?: string;
   mcp_url?: string;
 };
@@ -559,14 +564,14 @@ export function parseGrant(body: unknown, fallbackBackend: string): Grant {
   const wire: GrantWire = {
     api_key: requireString(raw, "api_key"),
     namespace: requireString(raw, "namespace"),
-    space: optionalString(raw, "space"),
+    space: raw.space === null ? null : requireString(raw, "space"),
     backend_url: optionalString(raw, "backend_url"),
     mcp_url: optionalString(raw, "mcp_url"),
   };
   return {
     apiKey: wire.api_key,
     namespace: wire.namespace,
-    space: wire.space ?? undefined,
+    space: wire.space,
     // The server tells us where to point clients; falling back to the address
     // we dialled is correct and not a guess, since that is the deployment that
     // issued the key.
