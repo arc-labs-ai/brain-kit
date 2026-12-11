@@ -24,11 +24,17 @@
  * somebody's unrelated `brain` server is worse than one that leaves ours
  * behind, because the second is visible and the first is not.
  *
+ * ## The key is revoked first
+ *
+ * The key this machine was granted is revoked through the API before anything
+ * local is touched, authenticated by the key itself. Local cleanup removes the
+ * only copies of the key, so a revocation that failed after cleanup could not
+ * be retried from here. When the revocation fails, nothing is removed and the
+ * command can simply be run again. `--keep-key` skips it and leaves the key
+ * working.
+ *
  * ## What it deliberately does not do
  *
- * - **It does not revoke the key.** The key keeps working after every local
- *   trace of it is gone, and only the dashboard can retire it — so that is the
- *   closing instruction rather than a silent API call from a cleanup command.
  * - **It does not delete the backups.** `connect` copies a config aside before
  *   its first write; those copies are the user's own configuration from before
  *   Brain existed, and deleting them is the one step here that cannot be
@@ -43,14 +49,29 @@ import {
   SERVER_NAME,
   allSkillDirs,
   backupPath,
+  bearerOf,
   detect,
+  isRemote,
   knownIds,
+  ownsEntry,
+  readServer,
   removeMarketplace,
   removeSkills,
   resolveClients,
   uninstall,
 } from "../clients/index.js";
-import { type Mark, dim, field, heading, item, nextSteps, problem, say } from "../ui.js";
+import { ConnectClient, ConnectError } from "../connect/index.js";
+import {
+  type Mark,
+  dim,
+  field,
+  heading,
+  item,
+  mask,
+  nextSteps,
+  problem,
+  say,
+} from "../ui.js";
 
 export type DisconnectOptions = {
   /** Restrict to these client ids. Empty means every detected client. */
@@ -58,10 +79,18 @@ export type DisconnectOptions = {
   /** Leave the shared skills in place and remove only the servers. */
   keepSkills: boolean;
   dryRun: boolean;
+  /** The key to revoke. Unset means the key found in this machine's configs. */
+  apiKey: string | undefined;
+  /** The Brain that issued the key. Unset means the one a config names. */
+  backendUrl: string | undefined;
+  /** Leave the key working and only remove the local configuration. */
+  keepKey: boolean;
+  /** Overridable for tests; defaults to global `fetch`. */
+  fetch?: typeof globalThis.fetch;
 };
 
 /** Run the command. Returns a process exit code. */
-export function disconnect(options: DisconnectOptions): number {
+export async function disconnect(options: DisconnectOptions): Promise<number> {
   heading(
     "brain disconnect",
     "Remove Brain from this machine — the servers, the plugin and the skills.",
@@ -95,6 +124,9 @@ export function disconnect(options: DisconnectOptions): number {
     );
     return 1;
   }
+
+  const revocation = await revokeKeys(options, present);
+  if (revocation.kind === "refused") return 1;
 
   say();
   say(`  ${dim(options.dryRun ? "would remove" : "removed")}`);
@@ -152,13 +184,16 @@ export function disconnect(options: DisconnectOptions): number {
     steps.push("");
   }
 
-  // The part that is not on this machine, and the only step that actually ends
-  // the access. Said plainly, because a user who runs `disconnect` to revoke
-  // their key and is not told this walks away believing they have.
-  steps.push(
-    "Your API key still works — removing it from this machine does not retire it.",
-    dim("  Revoke it in the dashboard if this machine should no longer have access."),
-  );
+  if (revocation.kind === "revoked") {
+    steps.push("This machine's API key is revoked; it no longer works anywhere.");
+  } else {
+    // Said plainly, because a user who runs `disconnect` to revoke their key
+    // and is not told this walks away believing they have.
+    steps.push(
+      "Your API key still works — removing it from this machine does not retire it.",
+      dim("  Revoke it in the dashboard if this machine should no longer have access."),
+    );
+  }
 
   const leftovers = backupsFor(present);
   if (leftovers.length > 0) {
@@ -185,6 +220,111 @@ export function disconnect(options: DisconnectOptions): number {
     return 1;
   }
   return 0;
+}
+
+/** What happened to this machine's key before the local cleanup. */
+type Revocation =
+  | { kind: "revoked" }
+  /** Nothing was revoked: no key found, `--keep-key`, or a dry run. */
+  | { kind: "kept" }
+  /** The key could not be revoked; nothing local may be removed. */
+  | { kind: "refused" };
+
+/**
+ * Revoke every Brain key this machine's configs hold, before any of them is
+ * removed. The key authenticates its own revocation.
+ */
+async function revokeKeys(
+  options: DisconnectOptions,
+  present: ClientTarget[],
+): Promise<Revocation> {
+  if (options.keepKey) {
+    say();
+    item("skip", "key", "left working — --keep-key");
+    return { kind: "kept" };
+  }
+  const found = installedKeys(present);
+  const keys = options.apiKey ? [options.apiKey] : found.keys;
+  if (keys.length === 0) {
+    say();
+    item("skip", "key", "no Brain key in these clients' configs");
+    return { kind: "kept" };
+  }
+  const backendUrl = options.backendUrl ?? found.backendUrl;
+  if (backendUrl === undefined) {
+    problem(
+      "Could not tell which Brain issued this machine's key, so it cannot be revoked.",
+      "Run again with --backend <url>, or with --keep-key to leave the key working. Nothing was removed.",
+    );
+    return { kind: "refused" };
+  }
+
+  say();
+  field("backend", backendUrl);
+  if (options.dryRun) {
+    for (const key of keys) item("skip", "key", `would revoke ${mask(key)}`);
+    return { kind: "kept" };
+  }
+
+  const client = new ConnectClient({ backendUrl, fetch: options.fetch });
+  for (const key of keys) {
+    try {
+      await client.revokeOwnKey(key);
+    } catch (err) {
+      item("fail", "key", `${mask(key)} was not revoked`);
+      problem(
+        err instanceof Error ? err.message : String(err),
+        `${revokeRemedy(err)} Nothing was removed.`,
+      );
+      return { kind: "refused" };
+    }
+    item("ok", "key", `${mask(key)} revoked`);
+  }
+  return { kind: "revoked" };
+}
+
+/** What to do when a revocation fails, by what kind of failure it was. */
+function revokeRemedy(err: unknown): string {
+  if (!(err instanceof ConnectError)) return "Run disconnect again.";
+  switch (err.kind) {
+    case "unauthorized":
+      return "Name the Brain that issued it with --backend <url>, or run again with --keep-key.";
+    case "forbidden":
+      return "This key was not issued to this machine by connect. Revoke it in the dashboard, then run again with --keep-key.";
+    case "unsupported":
+      return "Revoke it in the dashboard, then run again with --keep-key.";
+    default:
+      return "Run disconnect again.";
+  }
+}
+
+/**
+ * The Brain keys our server entries hold in these clients' JSON configs, and
+ * the backend a local entry names. Entries we cannot show are ours are not
+ * read. Claude Code keeps its key in the OS keychain and Codex in its own
+ * TOML, so neither is a source here.
+ */
+function installedKeys(clients: ClientTarget[]): {
+  keys: string[];
+  backendUrl: string | undefined;
+} {
+  const keys = new Set<string>();
+  let backendUrl: string | undefined;
+  for (const client of clients) {
+    if (client.writer.kind !== "json") continue;
+    const entry = readServer(client.writer, SERVER_NAME);
+    if (!entry || !ownsEntry(entry)) continue;
+    if (isRemote(entry)) {
+      const bearer = bearerOf(entry);
+      if (bearer) keys.add(bearer);
+      continue;
+    }
+    const key = entry.env?.BRAIN_MCP_API_KEY;
+    if (key) keys.add(key);
+    const backend = entry.env?.BRAIN_MCP_BACKEND_URL?.trim().replace(/\/+$/, "");
+    if (backend && backendUrl === undefined) backendUrl = backend;
+  }
+  return { keys: [...keys], backendUrl };
 }
 
 /** A removal's mark. */

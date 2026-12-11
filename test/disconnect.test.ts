@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type ClientTarget,
   type ConfigFile,
@@ -23,6 +23,7 @@ import {
   uninstall,
 } from "../src/clients/index.js";
 import { installSkills, removeSkills } from "../src/clients/skills.js";
+import { type DisconnectOptions, disconnect } from "../src/commands/disconnect.js";
 
 const OURS_REMOTE = {
   url: "https://mcp.stg.arc-labs.ai/mcp",
@@ -239,5 +240,132 @@ describe("removing the shared skills", () => {
 
   it("reports nothing on a machine with no skills directory", () => {
     expect(removeSkills(false, [agentSkillsDir()])).toEqual([]);
+  });
+});
+
+describe("revoking the key before cleaning up", () => {
+  const BACKEND = "https://gateway.example.test";
+  let home: string;
+  let cursor: string;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "brain-disconnect-revoke-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    cursor = join(home, ".cursor", "mcp.json");
+    writeFileSync(cursor, JSON.stringify({ mcpServers: { [SERVER_NAME]: OURS_REMOTE } }));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  function hasServer(): boolean {
+    return readServer({ path: cursor, key: "mcpServers" }, SERVER_NAME) !== undefined;
+  }
+
+  function options(overrides: Partial<DisconnectOptions>): DisconnectOptions {
+    return {
+      clients: ["cursor"],
+      keepSkills: true,
+      dryRun: false,
+      apiKey: undefined,
+      backendUrl: BACKEND,
+      keepKey: false,
+      ...overrides,
+    };
+  }
+
+  /** A server answering every revoke with `status`, noting the config at the time. */
+  function server(status: number) {
+    const serverAtCall: boolean[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+      serverAtCall.push(hasServer());
+      return status === 204
+        ? new Response(null, { status })
+        : Response.json(
+            { code: "fixture", detail: "fixture refusal" },
+            { status, headers: { "content-type": "application/problem+json" } },
+          );
+    });
+    return { fetch, serverAtCall };
+  }
+
+  it("revokes_then_cleans", async () => {
+    const { fetch, serverAtCall } = server(204);
+    expect(await disconnect(options({ fetch }))).toBe(0);
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0] ?? [];
+    expect(String(url)).toBe(`${BACKEND}/v1/connect/keys/self`);
+    expect(init?.method).toBe("DELETE");
+    const headers = new Headers(init?.headers);
+    expect(headers.get("authorization")).toBe("Bearer brain_abc123");
+    expect(headers.get("x-brain-client")).toBe("cli");
+    // The acknowledgement came while the config still held the key.
+    expect(serverAtCall).toEqual([true]);
+    expect(hasServer()).toBe(false);
+  });
+
+  it.each([
+    [503, "an outage"],
+    [403, "a key that is not a computer key"],
+    [401, "a key this Brain does not know"],
+  ])("removes nothing when the revocation answers %i (%s)", async (status) => {
+    const { fetch } = server(status);
+    const before = readFileSync(cursor, "utf8");
+    expect(await disconnect(options({ fetch }))).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(readFileSync(cursor, "utf8")).toBe(before);
+  });
+
+  it("removes nothing when it cannot tell which Brain issued the key", async () => {
+    const { fetch } = server(204);
+    expect(await disconnect(options({ fetch, backendUrl: undefined }))).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(hasServer()).toBe(true);
+  });
+
+  it("takes the backend from a local server entry", async () => {
+    writeFileSync(
+      cursor,
+      JSON.stringify({
+        mcpServers: {
+          [SERVER_NAME]: {
+            ...OURS_LOCAL,
+            env: { ...OURS_LOCAL.env, BRAIN_MCP_BACKEND_URL: `${BACKEND}/` },
+          },
+        },
+      }),
+    );
+    const { fetch } = server(204);
+    expect(await disconnect(options({ fetch, backendUrl: undefined }))).toBe(0);
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(`${BACKEND}/v1/connect/keys/self`);
+    expect(hasServer()).toBe(false);
+  });
+
+  it("revokes the named key instead of the one it found", async () => {
+    const { fetch } = server(204);
+    expect(await disconnect(options({ fetch, apiKey: "brain_named" }))).toBe(0);
+    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("authorization")).toBe("Bearer brain_named");
+  });
+
+  it("sends nothing and changes nothing on a dry run", async () => {
+    const { fetch } = server(204);
+    expect(await disconnect(options({ fetch, dryRun: true }))).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(hasServer()).toBe(true);
+  });
+
+  it("leaves the key working with --keep-key", async () => {
+    const { fetch } = server(204);
+    expect(await disconnect(options({ fetch, keepKey: true }))).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(hasServer()).toBe(false);
   });
 });

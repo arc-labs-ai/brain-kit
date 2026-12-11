@@ -79,7 +79,12 @@ describe("options", () => {
   it("defaults to keeping nothing and writing for real", () => {
     const parsed = parse(["disconnect"]);
     expect(parsed.keepSkills).toBe(false);
+    expect(parsed.keepKey).toBe(false);
     expect(parsed.dryRun).toBe(false);
+  });
+
+  it("reads --keep-key", () => {
+    expect(parse(["disconnect", "--keep-key"]).keepKey).toBe(true);
   });
 
   it("reads --keep-skills and --dry-run", () => {

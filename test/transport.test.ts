@@ -3,7 +3,7 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type ClientTarget,
   SERVER_PACKAGE,
@@ -16,12 +16,12 @@ import {
 import { SERVER_PACKAGE_RANGE, serverPackageSpec } from "../src/clients/install.js";
 import { specFor } from "../src/commands/index.js";
 import { parseGrant } from "../src/connect/index.js";
-import type { Grant } from "../src/connect/session.js";
+import { ConnectClient, fetchFromCli, parseSession } from "../src/connect/session.js";
 
-const GRANT: Grant = {
+const GRANT: Parameters<typeof specFor>[0] = {
   apiKey: "brain_sk_test",
   namespace: "acme",
-  space: null,
+  routing: { kind: "project-folder" },
   backendUrl: "https://api.example.test",
   mcpUrl: "https://mcp.example.test/mcp",
 };
@@ -140,6 +140,7 @@ describe("parseGrant", () => {
   it("carries the endpoint off the wire", () => {
     const grant = parseGrant(
       {
+        id: "key-fixture",
         api_key: "k",
         namespace: "n",
         space: null,
@@ -157,6 +158,7 @@ describe("parseGrant", () => {
     // somebody else's server.
     const grant = parseGrant(
       {
+        id: "key-fixture",
         api_key: "k",
         namespace: "n",
         space: null,
@@ -264,5 +266,156 @@ describe("writing a remote server into a JSON client", () => {
         BRAIN_SPACE: "approved",
       },
     });
+  });
+});
+
+const SESSION_BODY = {
+  session_id: "session-fixture",
+  session_secret: "fixture-session-secret",
+  user_code: "WXYZ-2345",
+  approve_url: "https://dashboard.example.test/connect",
+  expires_at: "2030-01-01T00:00:00.000Z",
+};
+
+const BEGIN_INPUT = { machine: "test", machineId: "machine-fixture", clients: [] };
+
+function limited(retryAfter?: string): Response {
+  return Response.json(
+    { code: "rate_limited", retry_after: 1 },
+    {
+      status: 429,
+      headers: retryAfter === undefined ? undefined : { "Retry-After": retryAfter },
+    },
+  );
+}
+
+function beginFixture() {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(limited("2"))
+    .mockResolvedValueOnce(Response.json(SESSION_BODY, { status: 201 }));
+  const delay = vi.fn(async (_ms: number) => {
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  const client = new ConnectClient({ backendUrl: OPTIONS.backendUrl, fetch, delay });
+  return { fetch, delay, client };
+}
+
+describe("connect HTTP transport", () => {
+  it("waits_retry_after_on_429", async () => {
+    const { client, fetch, delay } = beginFixture();
+    await expect(client.begin(BEGIN_INPUT)).resolves.toMatchObject({
+      sessionId: SESSION_BODY.session_id,
+    });
+    expect(delay.mock.calls).toEqual([[2_000, undefined]]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1]).toEqual(fetch.mock.calls[0]);
+  });
+
+  it("sends_client_header", async () => {
+    const { client, fetch } = beginFixture();
+    await client.begin(BEGIN_INPUT);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetch.mock.calls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("x-brain-client")).toBe("cli");
+      expect(headers.get("accept")).toBe("application/json");
+      expect(headers.get("content-type")).toBe("application/json");
+    }
+  });
+
+  it.each([
+    ["Thu, 01 Jan 2026 00:00:02 GMT", 2_000],
+    ["Wed, 31 Dec 2025 23:59:58 GMT", 0],
+    ["0", 0],
+  ])("honors a Retry-After of %s", async (header, wait) => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 0, 1));
+    try {
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(limited(header))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const delay = vi.fn(async () => {});
+      const response = await fetchFromCli(fetch, OPTIONS.backendUrl, {}, 15_000, delay);
+      expect(response.status).toBe(204);
+      expect(delay.mock.calls).toEqual([[wait, undefined]]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", ""],
+    ["malformed", "2.5"],
+    ["overflowing", "999999999999999999999999"],
+    ["at the budget boundary", "15"],
+    ["beyond the budget", "16"],
+  ])("returns the original 429 when Retry-After is %s", async (_case, header) => {
+    const refusal = limited(header);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(refusal);
+    const delay = vi.fn(async () => {});
+    await expect(
+      fetchFromCli(fetch, OPTIONS.backendUrl, {}, 15_000, delay),
+    ).resolves.toBe(refusal);
+    expect(delay).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops at a second 429 without reconnecting the stream", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(limited("1"))
+      .mockResolvedValueOnce(limited("1"));
+    const delay = vi.fn(async () => {});
+    const client = new ConnectClient({ backendUrl: OPTIONS.backendUrl, fetch, delay });
+    await expect(client.watch(parseSession(SESSION_BODY), vi.fn())).rejects.toMatchObject(
+      {
+        kind: "rate-limited",
+      },
+    );
+    expect(delay).toHaveBeenCalledTimes(1);
+    expect(delay).toHaveBeenCalledWith(1_000, expect.any(AbortSignal));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not resend a non-429 refusal", async () => {
+    const refusal = new Response(null, { status: 503, headers: { "Retry-After": "1" } });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(refusal);
+    const delay = vi.fn(async () => {});
+    await expect(
+      fetchFromCli(fetch, OPTIONS.backendUrl, {}, 15_000, delay),
+    ).resolves.toBe(refusal);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(delay).not.toHaveBeenCalled();
+  });
+
+  it("does not resend after a transport failure", async () => {
+    const failure = new TypeError("fixture connection dropped");
+    const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValueOnce(failure);
+    const delay = vi.fn(async () => {});
+    await expect(fetchFromCli(fetch, OPTIONS.backendUrl, {}, 15_000, delay)).rejects.toBe(
+      failure,
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(delay).not.toHaveBeenCalled();
+  });
+
+  it("does not resend when cancelled during the wait", async () => {
+    const controller = new AbortController();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(limited("2"));
+    const delay = vi.fn(async () => controller.abort());
+    await expect(
+      fetchFromCli(
+        fetch,
+        OPTIONS.backendUrl,
+        { signal: controller.signal },
+        15_000,
+        delay,
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(delay).toHaveBeenCalledWith(2_000, controller.signal);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

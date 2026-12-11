@@ -20,14 +20,13 @@
 
 import { homedir, hostname, userInfo } from "node:os";
 import {
-  BEARER_ENV_VAR,
   type ClientTarget,
   type Outcome,
   SERVER_NAME,
   SERVER_PACKAGE,
   type ServerSpec,
   detect,
-  install,
+  installForConnect,
   installSkills,
   knownIds,
   resolveClients,
@@ -42,6 +41,7 @@ import {
   type Session,
 } from "../connect/index.js";
 import { machineIdFor } from "../connect/machine-id.js";
+import { fetchFromCli } from "../connect/session.js";
 import {
   type Mark,
   callout,
@@ -85,6 +85,17 @@ export type ConnectOptions = {
   machine: string;
 };
 
+type Routing =
+  | { kind: "fixed"; space: string }
+  | { kind: "project-folder" }
+  | { kind: "unresolved"; reason: "namespace-override" | "identity-no-slug" };
+
+type ConnectGrant = Omit<Grant, "id" | "space"> & { routing: Routing };
+type BrowserHandoff = {
+  grant: ConnectGrant;
+  reportApps: (apps: Parameters<ConnectClient["reportApps"]>[1]) => Promise<void>;
+};
+
 /** Run the command. Returns a process exit code. */
 export async function connect(options: ConnectOptions): Promise<number> {
   heading(
@@ -124,20 +135,24 @@ export async function connect(options: ConnectOptions): Promise<number> {
     return 1;
   }
 
-  let grant: Grant | number;
+  let grant: ConnectGrant;
+  let reportApps: BrowserHandoff["reportApps"] | undefined;
   try {
     if (options.apiKey) {
-      grant = await directGrant(options);
-      if (typeof grant === "number") return grant;
+      const direct = await directGrant(options);
+      if (typeof direct === "number") return direct;
+      grant = direct;
       machineIdFor(homedir(), options.dryRun);
     } else {
       const machineId = machineIdFor(homedir(), options.dryRun);
-      grant = await handoff(options, present, machineId);
+      const browser = await handoff(options, present, machineId);
+      if (typeof browser === "number") return browser;
+      grant = browser.grant;
+      reportApps = browser.reportApps;
     }
   } catch (err) {
     return fail(err);
   }
-  if (typeof grant === "number") return grant;
 
   // What arrived. The key is masked rather than hidden entirely: seeing a
   // prefix is how someone matches this against a row in the dashboard's key
@@ -145,7 +160,9 @@ export async function connect(options: ConnectOptions): Promise<number> {
   section("granted");
   field(
     "namespace",
-    grant.space ? `${grant.namespace} / ${grant.space}` : grant.namespace,
+    grant.routing.kind === "fixed"
+      ? `${grant.namespace} / ${grant.routing.space}`
+      : grant.namespace,
   );
   field("key", mask(grant.apiKey));
 
@@ -164,9 +181,43 @@ export async function connect(options: ConnectOptions): Promise<number> {
   );
 
   section(options.dryRun ? "would configure" : "configured");
-  const outcomes: Outcome[] = present.map((t) => install(t, spec, options.dryRun));
+  const outcomes: Outcome[] = present.map((t) =>
+    installForConnect(t, spec, options.dryRun),
+  );
+  const failed = outcomes.filter((o) => o.status === "failed");
+  const configured = outcomes.filter((o) => o.status === "configured");
+  if (!options.dryRun && reportApps) {
+    try {
+      await reportApps({
+        configured: configured.map((outcome) => outcome.client.id),
+        failed: failed.map((outcome) => outcome.client.id),
+      });
+    } catch {
+      item("warn", "app report", "Could not send installation results to Brain.");
+    }
+  }
   for (const outcome of outcomes) {
     item(markOf(outcome.status), outcome.client.label, outcome.detail);
+    if (
+      outcome.status === "configured" &&
+      grant.routing.kind === "project-folder" &&
+      outcome.client.id !== "claude-code"
+    ) {
+      item(
+        "warn",
+        outcome.client.label,
+        "project-folder routing is unavailable in this app; no fixed space was configured",
+      );
+    }
+  }
+  if (grant.routing.kind === "unresolved") {
+    item(
+      "warn",
+      "space",
+      grant.routing.reason === "namespace-override"
+        ? "space resolution was skipped because --namespace was supplied"
+        : "the identity response supplied no usable space selector",
+    );
   }
 
   // Skills last, into the directories the clients found here actually read.
@@ -190,9 +241,6 @@ export async function connect(options: ConnectOptions): Promise<number> {
     item("warn", client.label, `has the tools and no skill — ${client.skills.step}`);
   }
 
-  const failed = outcomes.filter((o) => o.status === "failed");
-  const configured = outcomes.filter((o) => o.status === "configured");
-
   if (options.dryRun) {
     nextSteps("dry run", ["Nothing was written. Drop --dry-run to apply the above."]);
     return 0;
@@ -207,21 +255,6 @@ export async function connect(options: ConnectOptions): Promise<number> {
     const steps = ["Pick up the new server:"];
     for (const outcome of configured) {
       steps.push(dim(`  ${outcome.client.label} — ${outcome.client.restart}`));
-    }
-
-    // Some clients store only the NAME of an environment variable to read the
-    // bearer token from, never the token — Codex is one. Their config is
-    // complete and they still cannot authenticate until the variable is
-    // exported, so this is the one place the key is printed in full: without
-    // it the install is finished, reports success, and does not work.
-    const needsExport = configured.filter((o) => usesBearerEnvVar(o.client));
-    if (needsExport.length > 0 && spec.transport === "http") {
-      steps.push(
-        "",
-        `${needsExport.map((o) => o.client.label).join(" and ")} store${needsExport.length === 1 ? "s" : ""} only the NAME of the variable to read the key from — its own CLI takes no literal token — so until this is exported ${needsExport.length === 1 ? "it is" : "they are"} configured and cannot authenticate:`,
-        dim(`  export ${BEARER_ENV_VAR}=${spec.apiKey}`),
-        dim("  Put that in your shell profile, then open a new shell."),
-      );
     }
 
     steps.push(
@@ -268,7 +301,7 @@ async function handoff(
   options: ConnectOptions,
   present: ClientTarget[],
   machineId: string,
-): Promise<Grant | number> {
+): Promise<BrowserHandoff | number> {
   const client = new ConnectClient({ backendUrl: options.backendUrl });
 
   let session: Session;
@@ -357,22 +390,20 @@ async function handoff(
   }
 
   try {
-    return await client.claim(session);
+    const { space, apiKey, namespace, backendUrl, mcpUrl } = await client.claim(session);
+    return {
+      grant: {
+        apiKey,
+        namespace,
+        backendUrl,
+        mcpUrl,
+        routing: space === null ? { kind: "project-folder" } : { kind: "fixed", space },
+      },
+      reportApps: (apps) => client.reportApps(session, apps),
+    };
   } catch (err) {
     return fail(err);
   }
-}
-
-/**
- * Whether this client authenticates from an environment variable rather than
- * from something we can store for it.
- *
- * Keyed on the writer, because that is what decides it: the `cli` writer hands
- * the job to the client's own `mcp add`, and the one we shell out to takes
- * `--bearer-token-env-var` and nothing else.
- */
-function usesBearerEnvVar(target: ClientTarget): boolean {
-  return target.writer.kind === "cli";
 }
 
 /**
@@ -384,7 +415,8 @@ function usesBearerEnvVar(target: ClientTarget): boolean {
  * genuinely need it — a self-hosted deployment, and `--self-host` — and is
  * never chosen by default.
  */
-export function specFor(grant: Grant, options: ConnectOptions): ServerSpec {
+export function specFor(grant: ConnectGrant, options: ConnectOptions): ServerSpec {
+  const space = grant.routing.kind === "fixed" ? grant.routing.space : undefined;
   const url = options.mcpUrl ?? grant.mcpUrl;
   if (!options.selfHost && url) {
     return {
@@ -393,6 +425,7 @@ export function specFor(grant: Grant, options: ConnectOptions): ServerSpec {
       url,
       apiKey: grant.apiKey,
       backendUrl: grant.backendUrl,
+      ...(space === undefined ? {} : { space }),
     };
   }
   return {
@@ -403,6 +436,7 @@ export function specFor(grant: Grant, options: ConnectOptions): ServerSpec {
     env: {
       BRAIN_MCP_BACKEND_URL: grant.backendUrl,
       BRAIN_MCP_API_KEY: grant.apiKey,
+      ...(space === undefined ? {} : { BRAIN_SPACE: space }),
     },
   };
 }
@@ -432,7 +466,7 @@ export function specFor(grant: Grant, options: ConnectOptions): ServerSpec {
  * `--namespace` survives as an override for an install that cannot reach the
  * backend at all, where a label is better than a stall.
  */
-async function directGrant(options: ConnectOptions): Promise<Grant | number> {
+async function directGrant(options: ConnectOptions): Promise<ConnectGrant | number> {
   const apiKey = options.apiKey ?? "";
   /* ASK THE DEPLOYMENT; DO NOT ASSUME IT.
      This used to fill the gap with a compiled-in endpoint belonging to ONE
@@ -447,7 +481,6 @@ async function directGrant(options: ConnectOptions): Promise<Grant | number> {
   const announced = await deployment(options.backendUrl);
   const base = {
     apiKey,
-    space: null,
     /* The deployment's own public name wins over the address we happened to
        dial — behind a load balancer the two differ, and a client must be given
        the one that resolves from anywhere. This is what the handoff already
@@ -462,7 +495,11 @@ async function directGrant(options: ConnectOptions): Promise<Grant | number> {
   // An explicit namespace is taken at its word and the call is skipped: that
   // is what makes this usable on a machine with no route to the backend.
   if (options.namespace) {
-    return { ...base, namespace: options.namespace };
+    return {
+      ...base,
+      namespace: options.namespace,
+      routing: { kind: "unresolved", reason: "namespace-override" },
+    };
   }
 
   const spinner = waiting("checking the key…");
@@ -483,7 +520,14 @@ async function directGrant(options: ConnectOptions): Promise<Grant | number> {
     );
     return 1;
   }
-  return { ...base, namespace: identity.namespace, space: identity.space ?? null };
+  return {
+    ...base,
+    namespace: identity.namespace,
+    routing:
+      identity.space === undefined
+        ? { kind: "unresolved", reason: "identity-no-slug" }
+        : { kind: "fixed", space: identity.space },
+  };
 }
 
 /** What a deployment said about itself, if it said anything. */
@@ -510,10 +554,12 @@ async function deployment(backendUrl: string): Promise<Deployment> {
   const controller = new AbortController();
   const deadline = setTimeout(() => controller.abort(), 5_000);
   try {
-    const response = await fetch(`${backendUrl}/v1/connect/config`, {
-      headers: { accept: "application/json" },
-      signal: controller.signal,
-    });
+    const response = await fetchFromCli(
+      globalThis.fetch,
+      `${backendUrl}/v1/connect/config`,
+      { headers: { accept: "application/json" }, signal: controller.signal },
+      5_000,
+    );
     if (!response.ok) return { kind: "silent" };
     const body: unknown = await response.json();
     return {
@@ -545,10 +591,15 @@ async function whoami(backendUrl: string, apiKey: string): Promise<Identity> {
   const controller = new AbortController();
   const deadline = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch(`${backendUrl}/v1/whoami`, {
-      headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
-      signal: controller.signal,
-    });
+    const response = await fetchFromCli(
+      globalThis.fetch,
+      `${backendUrl}/v1/whoami`,
+      {
+        headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
+        signal: controller.signal,
+      },
+      15_000,
+    );
     // 403 as well as 401: a key that exists but may not read its own identity
     // is not a key this install can describe, and proceeding would print a
     // namespace nobody confirmed.
@@ -563,12 +614,9 @@ async function whoami(backendUrl: string, apiKey: string): Promise<Identity> {
     if (namespace === undefined) {
       return { kind: "unreachable", detail: "it answered without a namespace" };
     }
-    // NO SPACE. `whoami` answers with `space_id`, Brain's own uuid — and the
-    // field beside it prints a SLUG ("namespace / space"), so putting a uuid
-    // there would be noise where a name belongs. The handoff carries a real
-    // slug because the dashboard picked one; this path has none, and an
-    // honest blank beats a confident identifier.
-    return { kind: "ok", namespace, space: undefined };
+    const space = readString(body, "space");
+    const trimmed = space?.trim();
+    return { kind: "ok", namespace, space: trimmed ? trimmed : undefined };
   } catch (err) {
     if (controller.signal.aborted) {
       return { kind: "unreachable", detail: "it did not answer within 15s" };
@@ -600,8 +648,10 @@ function fail(err: unknown): number {
           transport: "Check the address and your connection, then try again.",
           gone: "Run connect again to start a fresh request.",
           unauthorized: "Run connect again to start a fresh request.",
+          forbidden: undefined,
           "already-collected": undefined,
           server: "This is a problem on the server's side. Try again shortly.",
+          "rate-limited": undefined,
           unsupported: undefined,
           cancelled: undefined,
           malformed: undefined,

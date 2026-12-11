@@ -25,6 +25,8 @@ export type Parsed = {
   machine: string;
   /** `disconnect` only: leave the shared skills where they are. */
   keepSkills: boolean;
+  /** `disconnect` only: leave this machine's key working. */
+  keepKey: boolean;
 };
 
 /** The gateway of the local development stack, chosen by `--local`. */
@@ -59,6 +61,7 @@ export function parse(argv: string[]): Parsed {
     namespace: undefined,
     machine: defaultMachineName(),
     keepSkills: false,
+    keepKey: false,
   };
 
   let i = 0;
@@ -120,6 +123,9 @@ export function parse(argv: string[]): Parsed {
       case "--keep-skills":
         parsed.keepSkills = true;
         break;
+      case "--keep-key":
+        parsed.keepKey = true;
+        break;
       case "-h":
       case "--help":
         parsed.command = "help";
@@ -167,6 +173,8 @@ export const USAGE = `
     --machine <name>     what to call this machine on the approval screen
     --no-browser         print the URL instead of opening one
     --keep-skills        disconnect: leave the shared skills in place
+    --keep-key           disconnect: leave this machine's key working
+                         (by default it is revoked first)
     --dry-run            say what would change, write nothing
     -h, --help           this
     -v, --version        print the version
@@ -229,6 +237,9 @@ export async function main(argv: string[], version: string): Promise<number> {
         clients: parsed.clients,
         keepSkills: parsed.keepSkills,
         dryRun: parsed.dryRun,
+        apiKey: parsed.apiKey,
+        backendUrl: parsed.backendUrl,
+        keepKey: parsed.keepKey,
       });
     case "connect":
       if (parsed.backendUrl === undefined) {
