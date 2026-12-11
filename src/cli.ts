@@ -20,7 +20,10 @@ export type Parsed = {
   clients: string[];
   dryRun: boolean;
   noBrowser: boolean;
+  /** From `BRAIN_MCP_API_KEY`, or from stdin under `--key-stdin`; never argv. */
   apiKey: string | undefined;
+  /** Read the key from stdin; `main` does, before dispatch. */
+  keyFromStdin: boolean;
   namespace: string | undefined;
   machine: string;
   /** `disconnect` only: leave the shared skills where they are. */
@@ -58,6 +61,7 @@ export function parse(argv: string[]): Parsed {
     dryRun: false,
     noBrowser: false,
     apiKey: process.env.BRAIN_MCP_API_KEY,
+    keyFromStdin: false,
     namespace: undefined,
     machine: defaultMachineName(),
     keepSkills: false,
@@ -105,8 +109,8 @@ export function parse(argv: string[]): Parsed {
       case "--client":
         parsed.clients.push(next());
         break;
-      case "--key":
-        parsed.apiKey = next();
+      case "--key-stdin":
+        parsed.keyFromStdin = true;
         break;
       case "--namespace":
         parsed.namespace = next();
@@ -166,8 +170,9 @@ export const USAGE = `
                          the hosted one — for self-hosting and CI
     --client <id>        configure only this client; repeatable
                          (${knownIds().join(", ")})
-    --key <key>          skip the browser and use this key — for CI and
-                         headless machines
+    --key-stdin          read the key from stdin instead of opening the
+                         browser — for CI and headless machines; or set
+                         BRAIN_MCP_API_KEY. A key is never an argument
     --namespace <name>   label the install with this namespace instead of
                          asking the backend which one the key belongs to
     --machine <name>     what to call this machine on the approval screen
@@ -208,12 +213,24 @@ function suggestion(word: string): string {
 }
 
 /** Dispatch. Returns a process exit code. */
-export async function main(argv: string[], version: string): Promise<number> {
+export async function main(
+  argv: string[],
+  version: string,
+  stdin: NodeJS.ReadableStream & { isTTY?: boolean } = process.stdin,
+): Promise<number> {
   let parsed: Parsed;
   try {
     parsed = parse(argv);
   } catch (err) {
     return refuse(err instanceof Error ? err.message : String(err));
+  }
+  if (parsed.keyFromStdin) {
+    if (stdin.isTTY) {
+      return refuse("--key-stdin reads the key from a pipe: printf '%s' \"$KEY\" | …");
+    }
+    const key = (await readAll(stdin)).trim();
+    if (key === "") return refuse("--key-stdin read no key from stdin");
+    parsed.apiKey = key;
   }
 
   switch (parsed.command) {
@@ -259,6 +276,15 @@ export async function main(argv: string[], version: string): Promise<number> {
         machine: parsed.machine,
       });
   }
+}
+
+/** Everything a stream yields until it ends, as UTF-8. */
+async function readAll(stream: NodeJS.ReadableStream): Promise<string> {
+  let text = "";
+  for await (const chunk of stream) {
+    text += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+  }
+  return text;
 }
 
 /** Report a usage mistake with the usage text; the exit code is 1. */

@@ -91,7 +91,7 @@ describe("specFor", () => {
 });
 
 /**
- * `--key` SKIPS THE HANDOFF, AND THE HANDOFF IS WHAT NAMED THE ENDPOINT.
+ * A SUPPLIED KEY SKIPS THE HANDOFF, AND THE HANDOFF IS WHAT NAMED THE ENDPOINT.
  *
  * `directGrant` used to fill that gap with a compiled-in endpoint belonging to
  * ONE deployment, while `--backend` chooses another: pointed at a local or

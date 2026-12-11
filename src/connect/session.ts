@@ -515,7 +515,7 @@ export class ConnectClient {
       case 501:
         return new ConnectError(
           "unsupported",
-          `${this.base} does not support browser setup. Pass --key with a key from the dashboard instead.`,
+          `${this.base} does not support browser setup. Pipe a key from the dashboard to --key-stdin, or set BRAIN_MCP_API_KEY, instead.`,
         );
       default:
         return new ConnectError(

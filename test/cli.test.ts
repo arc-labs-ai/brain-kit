@@ -13,6 +13,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LOCAL_BACKEND,
@@ -30,7 +31,7 @@ const OPTIONS = [
   "--mcp-url",
   "--self-host",
   "--client",
-  "--key",
+  "--key-stdin",
   "--namespace",
   "--machine",
   "--no-browser",
@@ -169,6 +170,39 @@ describe("the usage text", () => {
   it("names every option the parser accepts", () => {
     for (const option of OPTIONS) {
       expect(USAGE, `${option} is missing from USAGE`).toContain(option);
+    }
+  });
+});
+
+/**
+ * A key on argv lands in shell history and `ps`, so the parser takes none:
+ * the key comes from `BRAIN_MCP_API_KEY` or is piped under `--key-stdin`.
+ */
+describe("the key", () => {
+  it("is never an argument", () => {
+    expect(() => parse(["disconnect", "--key", "brain_secret"])).toThrow(UsageError);
+    expect(parse(["disconnect", "--key-stdin"]).keyFromStdin).toBe(true);
+  });
+
+  it("is refused from a terminal or an empty pipe, before anything runs", async () => {
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const fetch = vi.spyOn(globalThis, "fetch");
+    try {
+      const tty = Object.assign(Readable.from([]), { isTTY: true });
+      expect(await main(["disconnect", "--key-stdin"], "0.0.0", tty)).toBe(1);
+      expect(
+        await main(["disconnect", "--key-stdin"], "0.0.0", Readable.from(["  \n"])),
+      ).toBe(1);
+      expect(fetch).not.toHaveBeenCalled();
+      const printed = [...err.mock.calls, ...out.mock.calls]
+        .map((c) => String(c[0]))
+        .join("");
+      expect(printed).toContain("--key-stdin read no key from stdin");
+    } finally {
+      err.mockRestore();
+      out.mockRestore();
+      fetch.mockRestore();
     }
   });
 });

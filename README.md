@@ -218,7 +218,7 @@ skills, which live in a shared directory that has nothing to do with Brain.
 ```
 
 **It revokes this machine's key first.** The key found in the clients' configs
-(or `--key`) revokes itself through `DELETE /v1/connect/keys/self` on the Brain
+(or the key from `--key-stdin` or `BRAIN_MCP_API_KEY`) revokes itself through `DELETE /v1/connect/keys/self` on the Brain
 named by `--backend`, `BRAIN_MCP_BACKEND_URL` or a local server entry. Nothing
 local is removed until the server has acknowledged it, so a failed revocation
 leaves everything in place and the command can simply be run again. A key that
@@ -249,7 +249,7 @@ shared skills for whatever else reads them.
 | `--local` | The local development stack: the same as `--backend http://localhost:8080` |
 | `--mcp-url <url>` | The MCP endpoint to point clients at. Unset means "whatever the deployment that issued the key hands out", which is the answer that cannot be wrong |
 | `--client <id>` | Only this client: `claude-code`, `codex`, `cursor`, `vscode`, `claude-desktop`, `windsurf`, `zed`, `cline`, `gemini-cli`, `copilot-cli`, `warp`. Repeatable, and it configures the client whether or not it was detected |
-| `--key <key>` | Skip the browser and use this key. For CI and headless machines — it asks the backend whose key it is, so a revoked one fails before anything on the machine is touched |
+| `--key-stdin` | Skip the browser and use the key piped on stdin (`printf '%s' "$KEY" \| npx @brain-db/cli --key-stdin …`), or set `BRAIN_MCP_API_KEY` instead. For CI and headless machines — it asks the backend whose key it is, so a revoked one fails before anything on the machine is touched. A key is never an argument: argv lands in shell history and `ps` |
 | `--namespace <name>` | Label the install with this namespace instead of asking. For a machine that cannot reach the backend at all |
 | `--machine <name>` | What to call this machine on the approval screen |
 | `--no-browser` | Print the URL instead of opening one |

@@ -80,7 +80,7 @@ export type ConnectOptions = {
   noBrowser: boolean;
   /** Skip the handoff and use this key. For CI and headless machines. */
   apiKey: string | undefined;
-  /** Namespace for a `--key` install, where no browser picked one. */
+  /** Namespace for a supplied-key install, where no browser picked one. */
   namespace: string | undefined;
   machine: string;
 };
@@ -442,7 +442,7 @@ export function specFor(grant: ConnectGrant, options: ConnectOptions): ServerSpe
 }
 
 /**
- * A grant assembled from `--key`, for CI and headless machines.
+ * A grant assembled from a supplied key (`--key-stdin` or `BRAIN_MCP_API_KEY`), for CI and headless machines.
  *
  * ## It asks the backend who the key is, rather than requiring `--namespace`
  *
@@ -540,7 +540,7 @@ type Deployment =
  *
  * The handoff hands these out at the end of a browser approval; this is the
  * same two values, readable by a machine that already has a key and will never
- * open a session — CI, a container, any `--key` install.
+ * open a session — CI, a container, any supplied-key install.
  *
  * SILENCE IS AN ANSWER, and the safe one. A deployment too old to serve the
  * route, one with the handoff disabled, or one that cannot be reached at all

@@ -142,7 +142,7 @@ export async function doctor(options: DoctorOptions): Promise<number> {
     item(
       "warn",
       "handshake",
-      "no key found to test with — pass --key, or set BRAIN_MCP_API_KEY",
+      "no key found to test with — pipe one to --key-stdin, or set BRAIN_MCP_API_KEY",
     );
     nextSteps("verdict", [
       "The configuration reads correctly, but nothing was actually run —",
@@ -219,7 +219,7 @@ function resolveCredential(options: DoctorOptions): Credential | undefined {
   if (key && named) return { kind: "remote", apiKey: key, url: named };
   if (key) {
     // A key but no endpoint: fall back to whichever install is configured, so
-    // `--key` tests the real one rather than forcing the local path.
+    // A supplied key tests the real one rather than forcing the local path.
     const found = discover();
     if (found?.kind === "remote") {
       return { kind: "remote", apiKey: key, url: found.url };
