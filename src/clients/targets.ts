@@ -23,6 +23,7 @@
 
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
+import { codexHome } from "./codex-config.js";
 import type { ServerEntry } from "./json.js";
 
 /**
@@ -78,8 +79,8 @@ export type Writer =
    * and serves nothing.
    */
   | { kind: "json"; path: string; key: string; entry: (spec: ServerSpec) => ServerEntry }
-  /** Shell out to the client's own CLI, which owns its config format. */
-  | { kind: "cli"; bin: string }
+  /** Edit Codex's MCP config and use its CLI for inspection and removal. */
+  | { kind: "codex-toml"; bin: string }
   /** Install the Claude Code plugin, which carries the server and the skill. */
   | { kind: "plugin"; bin: string };
 
@@ -348,16 +349,10 @@ export function targets(): ClientTarget[] {
     {
       id: "codex",
       label: "Codex CLI",
-      // Its config is TOML, and `codex mcp add` owns that format. Writing TOML
-      // by hand here would mean this package reimplementing a parser to edit a
-      // file whose own CLI edits it correctly.
-      writer: { kind: "cli", bin: "codex" },
-      evidence: [join(home, ".codex")],
+      writer: { kind: "codex-toml", bin: "codex" },
+      evidence: [codexHome(home)],
       skills: { kind: "directory", path: agentSkillsDir() },
       restart: "start a new Codex session",
-      // `codex mcp add --url` writes a streamable-HTTP server. Note that it
-      // takes `--bearer-token-env-var`, never a literal token, so the remote
-      // path here configures an env var rather than storing the key.
       transports: ["http", "stdio"],
       docs: "https://developers.openai.com/codex/mcp",
     },

@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { codexConfigPath, probeCodex, writeCodexConfig } from "./codex-config.js";
 import {
   WriteError,
   bearerOf,
@@ -37,17 +38,6 @@ export const SERVER_PACKAGE_RANGE = "^0.4.3";
 export function serverPackageSpec(): string {
   return `${SERVER_PACKAGE}@${SERVER_PACKAGE_RANGE}`;
 }
-
-/**
- * The environment variable Codex reads a bearer token from.
- *
- * `codex mcp add --url` accepts `--bearer-token-env-var <NAME>` and has no
- * option for a literal token: its config stores the variable's NAME, and the
- * token is read from the environment at launch. So this is not a stylistic
- * choice about where to keep the key — it is the only thing that client
- * supports, and the user has to export it.
- */
-export const BEARER_ENV_VAR = "BRAIN_API_KEY";
 
 /**
  * The MCP server name written into every client.
@@ -129,7 +119,7 @@ export function detect(target: ClientTarget): boolean {
   // A CLI can be installed with no config directory yet — a fresh `codex`
   // that has never been run. Its binary is the better evidence.
   const writer = target.writer;
-  if (writer.kind === "cli" || writer.kind === "plugin") {
+  if (writer.kind === "codex-toml" || writer.kind === "plugin") {
     return available(writer.bin);
   }
   return false;
@@ -197,14 +187,21 @@ export function install(
         ? writer.path
         : writer.kind === "plugin"
           ? `plugin ${PLUGIN}@${MARKETPLACE}`
-          : `\`${writer.bin} mcp add\``;
+          : codexConfigPath();
     return { client: target, status: "skipped", detail: `would configure ${where}` };
   }
   switch (writer.kind) {
     case "json":
       return viaJson(target, writer, spec);
-    case "cli":
-      return viaCli(target, writer.bin, spec);
+    case "codex-toml": {
+      const probe = probeCodex(writer.bin);
+      if (probe.kind === "failed") {
+        return { client: target, status: "failed", detail: probe.detail };
+      }
+      const effective =
+        spec.transport === "http" && probe.kind === "stdio" ? stdioForRemote(spec) : spec;
+      return { client: target, ...writeCodexConfig(effective) };
+    }
     case "plugin":
       return viaPlugin(target, writer.bin, spec);
   }
@@ -236,53 +233,6 @@ function viaJson(
       detail: err instanceof WriteError ? err.message : String(err),
     };
   }
-}
-
-/** Let the client's own CLI write its config. */
-function viaCli(target: ClientTarget, bin: string, spec: ServerSpec): Outcome {
-  // Replace rather than stack: `mcp add` on an existing name is an error in
-  // some versions and a duplicate in others, and the correct end state is one
-  // entry pointing at the current package either way. The remove is allowed
-  // to fail — it usually does, because there was nothing there.
-  run(bin, ["mcp", "remove", spec.name], { timeoutMs: 20_000 });
-
-  const args = ["mcp", "add", spec.name];
-  if (spec.transport === "http") {
-    // No literal token: this client has no option for one. The key never
-    // reaches its config file or this argv — only the variable's name does.
-    args.push("--url", spec.url, "--bearer-token-env-var", BEARER_ENV_VAR);
-  } else {
-    for (const [key, value] of Object.entries(spec.env)) {
-      args.push("--env", `${key}=${value}`);
-    }
-    args.push("--", spec.command, ...spec.args);
-  }
-
-  const result = run(bin, args);
-  if (result.missing) {
-    return {
-      client: target,
-      status: "failed",
-      detail: `\`${bin}\` is not on PATH. Install it, or skip this client with --client.`,
-    };
-  }
-  if (result.code !== 0) {
-    return {
-      client: target,
-      status: "failed",
-      detail: looksUnsupported(result)
-        ? `this version of \`${bin}\` does not support \`mcp add\` — update it, then run connect again`
-        : reasonFrom(result),
-    };
-  }
-  return {
-    client: target,
-    status: "configured",
-    detail:
-      spec.transport === "http"
-        ? `via \`${bin} mcp add --url\` — reads the key from $${BEARER_ENV_VAR}`
-        : `via \`${bin} mcp add\``,
-  };
 }
 
 /**
@@ -340,6 +290,15 @@ function viaPlugin(target: ClientTarget, bin: string, spec: ServerSpec): Outcome
     };
   }
 
+  if (!supportsPluginSpace(bin, id)) {
+    return {
+      client: target,
+      status: "failed",
+      detail:
+        "update the installed Brain plugin from the arc-labs marketplace, then run connect again",
+    };
+  }
+
   const stored = storePluginConfig(bin, id, spec);
   if (stored.status === "failed") {
     return { client: target, status: "failed", detail: stored.detail };
@@ -376,6 +335,8 @@ function storePluginConfig(
 ): { status: "configured" | "failed"; detail: string } {
   const config = pluginConfig(spec);
   const values = JSON.stringify(config);
+  const failureDetail =
+    "could not save Brain plugin options; check the installed Claude Code version and run connect again";
 
   const piped = run(bin, ["plugin", "configure", id, "--values-stdin"], {
     input: `${values}\n`,
@@ -384,7 +345,7 @@ function storePluginConfig(
     return { status: "configured", detail: "key in your keychain" };
   }
   if (!looksUnsupported(piped)) {
-    return { status: "failed", detail: reasonFrom(piped) };
+    return { status: "failed", detail: failureDetail };
   }
 
   const viaArgs = run(bin, [
@@ -400,11 +361,41 @@ function storePluginConfig(
         detail:
           "key in your keychain (passed as an argument — this Claude Code is too old to take it on stdin)",
       }
-    : { status: "failed", detail: reasonFrom(viaArgs) };
+    : { status: "failed", detail: failureDetail };
+}
+
+function supportsPluginSpace(bin: string, id: string): boolean {
+  const listed = run(bin, ["plugin", "list", "--json"], { timeoutMs: 30_000 });
+  if (listed.code !== 0) return false;
+  const plugins = jsonFrom(listed);
+  if (!Array.isArray(plugins)) return false;
+  const plugin = plugins.find(
+    (entry): entry is Readonly<Record<string, unknown>> =>
+      isRecord(entry) && entry.id === id && entry.scope === "user",
+  );
+  if (!plugin) return false;
+  const folder = [plugin.readFromFolder, plugin.installPath].find(
+    (path): path is string => typeof path === "string" && path.trim().length > 0,
+  );
+  if (!folder) return false;
+
+  try {
+    const manifest = JSON.parse(
+      readFileSync(join(folder, ".claude-plugin", "plugin.json"), "utf8"),
+    );
+    return (
+      manifest?.userConfig?.brain_space?.type === "string" &&
+      manifest?.mcpServers?.brain?.env?.CLAUDE_PLUGIN_OPTION_BRAIN_SPACE ===
+        "${user_config.brain_space}"
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
- * The `userConfig` values the plugin needs: the key and the one Brain URL.
+ * The plugin options carry the key, backend URL and optional fixed MCP space.
+ * An empty space option lets the launcher use project-folder routing.
  *
  * `brain_url` is the only endpoint the plugin knows. Its memory hooks call
  * that gateway directly, and its MCP server is brain-mcp on stdio pointed at
@@ -414,10 +405,11 @@ function storePluginConfig(
  */
 function pluginConfig(spec: ServerSpec): Record<string, string> {
   return spec.transport === "http"
-    ? { api_key: spec.apiKey, brain_url: spec.backendUrl }
+    ? { api_key: spec.apiKey, brain_url: spec.backendUrl, brain_space: spec.space ?? "" }
     : {
         api_key: spec.env.BRAIN_MCP_API_KEY ?? "",
         brain_url: spec.env.BRAIN_MCP_BACKEND_URL ?? "",
+        brain_space: spec.env.BRAIN_SPACE ?? "",
       };
 }
 
@@ -629,7 +621,7 @@ export function inspect(
         configured: readServer(writer, name) !== undefined,
         where: writer.path,
       };
-    case "cli": {
+    case "codex-toml": {
       const listed = run(writer.bin, ["mcp", "list"], { timeoutMs: 30_000 });
       return {
         configured: !listed.missing && listed.stdout.includes(name),
@@ -688,7 +680,7 @@ export function uninstall(target: ClientTarget, dryRun: boolean): Removal {
   switch (writer.kind) {
     case "json":
       return fromJson(target, writer, dryRun);
-    case "cli":
+    case "codex-toml":
       return fromCli(target, writer.bin, dryRun);
     case "plugin":
       return fromPlugin(target, writer.bin, dryRun);
@@ -733,16 +725,7 @@ function fromJson(target: ClientTarget, file: ConfigFile, dryRun: boolean): Remo
   }
 }
 
-/**
- * Let the client's own CLI take its config apart.
- *
- * No ownership check here, and the asymmetry with {@link fromJson} is real:
- * this client's config is TOML its CLI owns, and `mcp list` gives back prose
- * rather than the entry. Going by name is the same assumption {@link viaCli}
- * already makes when it removes before adding — so a `brain` server somebody
- * else configured in Codex would be removed. It is named in the output, which
- * is the most this path can honestly offer.
- */
+/** Remove the Brain server by name using the client's MCP CLI. */
 function fromCli(target: ClientTarget, bin: string, dryRun: boolean): Removal {
   if (!available(bin)) {
     return {

@@ -1,0 +1,267 @@
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { detect, install, targetById } from "../src/clients/index.js";
+import type { RemoteSpec } from "../src/clients/targets.js";
+
+const key = "brain_sk_codex_fixture";
+const remote: RemoteSpec = {
+  transport: "http",
+  name: "brain",
+  url: "https://mcp.example.test/mcp",
+  backendUrl: "https://api.example.test",
+  apiKey: key,
+};
+const fixed = { ...remote, space: "approved" };
+const original = Buffer.from('# keep formatting\nprofile = "default"\n');
+
+function codexTarget() {
+  const target = targetById("codex");
+  if (!target) throw new Error("Codex target missing");
+  return target;
+}
+
+function seedConfig(path: string, contents: string | Buffer = original) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, contents);
+}
+
+function brainEntry(path: string) {
+  return getStaticTOMLValue(parseTOML(readFileSync(path, "utf8"))).mcp_servers.brain;
+}
+
+describe.skipIf(process.platform === "win32")("Codex install", () => {
+  let home: string;
+  let bin: string;
+  let probeLog: string;
+  let path: string;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(process.env.SCRATCH || tmpdir(), "codex-install-"));
+    const binDir = join(home, "bin");
+    mkdirSync(binDir);
+    bin = join(binDir, "codex");
+    probeLog = join(home, "probe.log");
+    path = join(home, ".codex", "config.toml");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("CODEX_HOME", undefined);
+    vi.stubEnv("PATH", binDir);
+    vi.stubEnv("CODEX_FIXTURE_LOG", probeLog);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  function launcher(stdout: string, status = 0) {
+    writeFileSync(
+      bin,
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "$CODEX_FIXTURE_LOG"
+[ "$#" -eq 1 ] && [ "$1" = "--version" ] || exit 126
+printf '%s\\n' '${stdout}'
+exit ${status}
+`,
+      { mode: 0o700 },
+    );
+  }
+
+  function expectFailure(detail: string) {
+    const result = install(codexTarget(), fixed, false);
+    expect(result.client.label).toBe("Codex CLI");
+    expect(result.status).toBe("failed");
+    expect(result.detail).toContain(detail);
+    expect(result.detail).not.toContain(key);
+    return result.detail;
+  }
+
+  it.each([
+    ["  codex-cli 0.47.0  ", 0, "remote over HTTP"],
+    ["codex-cli 1.0.0", 0, "remote over HTTP"],
+    ["codex-cli 0.46.0", 0, "local stdio"],
+    ["codex-cli 0.47.0-beta", 0, "local stdio"],
+    ["unrecognized Codex build", 0, "local stdio"],
+    ["codex-cli 0.47.0", 1, "local stdio"],
+  ])(
+    "uses %s (exit %i) to select and clear routing over %s",
+    (version, status, transport) => {
+      launcher(version, status);
+      const target = codexTarget();
+
+      expect(install(target, fixed, false)).toMatchObject({
+        status: "configured",
+        detail: `configured ${path} — ${transport}`,
+      });
+      const bearer = { Authorization: `Bearer ${key}` };
+      const env = { BRAIN_MCP_BACKEND_URL: remote.backendUrl, BRAIN_MCP_API_KEY: key };
+      if (transport === "remote over HTTP") {
+        expect(brainEntry(path)).toEqual({
+          url: remote.url,
+          http_headers: { ...bearer, "X-Brain-Space": fixed.space },
+        });
+      } else {
+        expect(brainEntry(path)).toEqual({
+          command: "npx",
+          args: ["-y", expect.stringMatching(/^@brain-db\/mcp@/), "--stdio"],
+          env: { ...env, BRAIN_SPACE: fixed.space },
+        });
+      }
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+
+      expect(install(target, remote, false).status).toBe("configured");
+      if (transport === "remote over HTTP") {
+        expect(brainEntry(path)).toEqual({ url: remote.url, http_headers: bearer });
+      } else {
+        expect(brainEntry(path)).toEqual({
+          command: "npx",
+          args: ["-y", expect.stringMatching(/^@brain-db\/mcp@/), "--stdio"],
+          env,
+        });
+      }
+      expect(readFileSync(probeLog, "utf8")).toBe("--version\n--version\n");
+    },
+  );
+
+  it("uses CODEX_HOME for detection evidence and installation", () => {
+    const override = join(home, "custom-codex");
+    vi.stubEnv("CODEX_HOME", override);
+    mkdirSync(override);
+    const target = codexTarget();
+    expect(target.evidence).toEqual([override]);
+    expect(detect(target)).toBe(true);
+    launcher("codex-cli 0.47.0");
+
+    const overridePath = join(override, "config.toml");
+    expect(install(target, fixed, false)).toMatchObject({
+      status: "configured",
+      detail: expect.stringContaining(overridePath),
+    });
+    expect(brainEntry(overridePath)).toMatchObject({
+      http_headers: { "X-Brain-Space": fixed.space },
+    });
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("names the config in a dry run without probing or editing it", () => {
+    const override = join(home, "custom-codex");
+    vi.stubEnv("CODEX_HOME", override);
+    const overridePath = join(override, "config.toml");
+    seedConfig(overridePath);
+    launcher("codex-cli 0.47.0");
+
+    expect(install(codexTarget(), fixed, true)).toMatchObject({
+      status: "skipped",
+      detail: `would configure ${overridePath}`,
+    });
+    expect(existsSync(probeLog)).toBe(false);
+    expect(readFileSync(overridePath)).toEqual(original);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("switches HTTP to stdio and back while preserving user settings", () => {
+    const config = `${original.toString()}\n[mcp_servers.brain]\nbearer_token_env_var = "OLD_TOKEN"\nstartup_timeout_sec = 11\n`;
+    seedConfig(path, config);
+    const target = codexTarget();
+    launcher("codex-cli 0.47.0");
+    expect(install(target, fixed, false).status).toBe("configured");
+    expect(brainEntry(path)).not.toHaveProperty("bearer_token_env_var");
+
+    launcher("codex-cli 0.46.0");
+    expect(install(target, fixed, false).status).toBe("configured");
+    expect(brainEntry(path)).toEqual({
+      startup_timeout_sec: 11,
+      command: "npx",
+      args: ["-y", expect.stringMatching(/^@brain-db\/mcp@/), "--stdio"],
+      env: {
+        BRAIN_MCP_BACKEND_URL: remote.backendUrl,
+        BRAIN_MCP_API_KEY: key,
+        BRAIN_SPACE: fixed.space,
+      },
+    });
+
+    launcher("codex-cli 0.47.0");
+    expect(install(target, fixed, false).status).toBe("configured");
+    expect(brainEntry(path)).toEqual({
+      startup_timeout_sec: 11,
+      url: remote.url,
+      http_headers: { Authorization: `Bearer ${key}`, "X-Brain-Space": fixed.space },
+    });
+    expect(readFileSync(path, "utf8").startsWith(original.toString())).toBe(true);
+  });
+
+  it("updates the resolved file while preserving a symlinked config", () => {
+    const resolved = join(home, "shared", "codex.toml");
+    seedConfig(resolved);
+    mkdirSync(dirname(path));
+    symlinkSync(resolved, path);
+    launcher("codex-cli 0.47.0");
+
+    expect(install(codexTarget(), fixed, false).status).toBe("configured");
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    expect(statSync(resolved).mode & 0o777).toBe(0o600);
+    expect(brainEntry(resolved)).toMatchObject({ url: remote.url });
+  });
+
+  it("reports a missing binary and leaves the config intact", () => {
+    seedConfig(path);
+    expectFailure(
+      "`codex` is not on PATH. Install it, or skip this client with --client.",
+    );
+    expect(readFileSync(path)).toEqual(original);
+  });
+
+  it.each([126, 127])(
+    "reports an unlaunchable Codex (exit %i) without exposing output",
+    (code) => {
+      seedConfig(path);
+      launcher(`codex-cli 0.47.0\n${key}`, code);
+      expectFailure("could not run the Codex version probe");
+      expect(readFileSync(path)).toEqual(original);
+    },
+  );
+
+  it.each(["TERM", "KILL"])("reports a probe terminated by SIG%s", (signal) => {
+    seedConfig(path);
+    writeFileSync(bin, `#!/bin/sh\nkill -${signal} "$$"\n`, { mode: 0o700 });
+
+    expectFailure("could not run the Codex version probe");
+    expect(readFileSync(path)).toEqual(original);
+  });
+
+  it.each([
+    ["malformed TOML", `[mcp_servers.brain\n# ${key}\n`],
+    ["inline Brain entry", `[mcp_servers]\nbrain = { command = "${key}" }\n`],
+    ["dotted-key Brain entry", `mcp_servers.brain.command = "${key}"\n`],
+  ])("refuses %s and preserves the exact config bytes", (_scenario, source) => {
+    const bytes = Buffer.from(source);
+    seedConfig(path, bytes);
+    launcher("codex-cli 0.47.0");
+
+    expect(expectFailure(path)).toBe(
+      `${path}: invalid TOML or incompatible Brain MCP entry`,
+    );
+    expect(readFileSync(path)).toEqual(bytes);
+  });
+
+  it("reports a destination parent obstructed by a regular file", () => {
+    const parent = dirname(path);
+    writeFileSync(parent, original);
+    launcher("codex-cli 0.47.0");
+
+    expect(expectFailure(path)).toBe(`${path}: ENOTDIR`);
+    expect(readFileSync(parent)).toEqual(original);
+  });
+});

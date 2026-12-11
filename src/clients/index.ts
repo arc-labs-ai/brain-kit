@@ -29,7 +29,6 @@ export {
 } from "./targets.js";
 
 export {
-  BEARER_ENV_VAR,
   detect,
   install,
   installForConnect,

@@ -10,13 +10,12 @@ npx @brain-db/cli --backend https://api.arc-labs.ai
 Name the Brain to connect to with `--backend <url>`, or `--local` for the
 local stack; there is no default. It opens your browser, asks you to confirm
 a code shown in your terminal, and configures every MCP client it finds —
-pointing each at **Brain's hosted MCP server**, installing the Claude Code plugin, and dropping in the skills that
-tell an agent *when* memory is worth writing. No key is copied by hand, and
-nothing is written until a real credential is in hand.
+setting up its MCP connection, installing the Claude Code plugin, and dropping
+in the skills that tell an agent *when* memory is worth writing. No key is copied
+by hand, and no app configuration is written until a credential is in hand.
 
-Your machine runs no MCP server. A client holds a URL and your key and dials
-the hosted endpoint, so there is nothing to install, nothing to keep up to
-date, and a fix reaches you without a reinstall.
+Apps configured for remote HTTP connect directly to Brain's hosted MCP server.
+Apps configured for stdio launch the MCP server locally.
 
 ```
   brain connect
@@ -46,11 +45,10 @@ date, and a fix reaches you without a reinstall.
 
   configured
     ✓ Claude Code       plugin brain installed, key in your keychain
-    ✓ Codex CLI         via `codex mcp add --url` — reads the key from $BRAIN_API_KEY
+    ✓ Codex CLI         updated ~/.codex/config.toml — remote over HTTP
     ✓ Cursor            added ~/.cursor/mcp.json — remote over HTTP
     ✓ VS Code           added …/Code/User/mcp.json — remote over HTTP
-    – Claude Desktop    cannot be configured for http from a config file —
-                        add it in Settings → Connectors → Add custom connector
+    ✓ Claude Desktop    updated claude_desktop_config.json — local stdio
     ✓ Gemini CLI        added ~/.gemini/settings.json — remote over HTTP
     ✓ Copilot CLI       added ~/.copilot/mcp-config.json — remote over HTTP
     ✓ skill: brain-memory  ~/.agents/skills/brain-memory
@@ -67,12 +65,6 @@ date, and a fix reaches you without a reinstall.
       Gemini CLI — start a new Gemini CLI session
       Copilot CLI — start a new Copilot CLI session
 
-    Codex CLI stores only the NAME of the variable to read the key from — its
-    own CLI takes no literal token — so until this is exported it is
-    configured and cannot authenticate:
-      export BRAIN_API_KEY=brain_live_…
-      Put that in your shell profile, then open a new shell.
-
     Then ask your agent:
       "remember that I prefer pnpm over npm"
       "what do you remember about my tooling?"
@@ -80,15 +72,14 @@ date, and a fix reaches you without a reinstall.
 
 ## How a client reaches Brain
 
-Brain hosts the MCP server. The normal install writes a **remote** server into
-each client — an endpoint and your key as a bearer — and starts no local
-process:
+Brain hosts the MCP server for clients configured for remote HTTP. Their
+configuration includes the endpoint and your key as a bearer credential.
 
 | | |
 |---|---|
 | **`@brain-db/cli`** (this repo) | Sets a machine up. One-shot, interactive, opens a browser. |
 | **Brain's hosted MCP server** | What your clients actually talk to, over Streamable HTTP. Nothing to install. |
-| **`@brain-db/mcp`** | The same server as a package, for **self-hosting**. Used only when your deployment runs no MCP server of its own, or when you pass `--self-host`. |
+| **`@brain-db/mcp`** | The same server as a package, for **self-hosting**. Runs locally for self-hosted grants, `--self-host`, Claude Desktop and Codex versions that do not support static HTTP headers. |
 
 The endpoint is **handed out by the backend that issues your key**, not
 compiled in here. A CLI cannot derive it from the API base — they are different
@@ -103,14 +94,22 @@ are invisible until something quietly fails:
 | Client | How it is configured |
 |---|---|
 | Claude Code | The **plugin**, which carries the server *and* the skills. The key goes in your OS keychain. |
-| Codex CLI | `codex mcp add --url`. It stores only the **name** of an env var to read the token from, never the token — so you must export `BRAIN_API_KEY`. |
+| Codex CLI | Updates the Brain entry in `config.toml` under `CODEX_HOME` (default `~/.codex`) with owner-only permissions. Hosted installs use static HTTP headers on Codex 0.47.0 and later. Older or unrecognized versions use stdio. |
 | Cursor, Windsurf, Warp | `{ "url": …, "headers": { "Authorization": … } }` under `mcpServers`, written `0600`. |
 | Zed | The same shape, under **`context_servers`**. Its `settings.json` is JSONC and ships with a comment header, so it is edited as text, not reserialised. |
 | Cline | `{ "type": "streamableHttp", "url": …, "headers": … }`. Omit `type` and Cline picks its **legacy SSE** transport, which Brain does not speak. |
 | VS Code | `{ "type": "http", "url": …, "headers": … }` under **`servers`** — the one client here that does not read `mcpServers`. |
 | Gemini CLI | `{ "httpUrl": …, "headers": … }`. Its `url` is the **SSE** endpoint, so the endpoint belongs in `httpUrl` and nowhere else. |
 | Copilot CLI | `{ "type": "http", "url": …, "headers": …, "tools": ["*"] }`. `tools` names which tools are enabled; `*` is all of them. |
-| Claude Desktop | **Not automatic.** Its config file takes stdio servers only, and a `url` entry there has been reported to make it rewrite the file and drop every other server on restart. The installer skips it and prints the Connectors step instead. |
+| Claude Desktop | Runs the local `@brain-db/mcp` package over stdio using the grant's backend and credential. |
+
+A fixed approval writes the selected space to each configured app. For
+**One per project folder**, Claude Code's Brain launcher resolves the folder.
+Other apps have their fixed selector cleared and connect reports the limitation.
+
+The CLI saves its machine UUID in `~/.brain/cli-config.json`. Browser sessions
+send this UUID alongside the display name shown during approval. Changing
+`--machine` changes the display name. Dry runs leave configuration files untouched.
 
 ## The code, and why you are asked for it
 
@@ -203,6 +202,9 @@ skills, which live in a shared directory that has nothing to do with Brain.
   server     "brain"
   clients    Claude Code, Codex CLI, Cursor
 
+  backend    https://api.arc-labs.ai
+    ✓ key                    brain_abc12… (not shown) revoked
+
   removed
     ✓ Claude Code            plugin brain@arc-labs removed
     ✓ Codex CLI              via `codex mcp remove`
@@ -212,9 +214,17 @@ skills, which live in a shared directory that has nothing to do with Brain.
   next
     Restart Claude Code and Codex CLI.
 
-    Your API key still works — removing it from this machine does not retire it.
-      Revoke it in the dashboard if this machine should no longer have access.
+    This machine's API key is revoked; it no longer works anywhere.
 ```
+
+**It revokes this machine's key first.** The key found in the clients' configs
+(or `--key`) revokes itself through `DELETE /v1/connect/keys/self` on the Brain
+named by `--backend`, `BRAIN_MCP_BACKEND_URL` or a local server entry. Nothing
+local is removed until the server has acknowledged it, so a failed revocation
+leaves everything in place and the command can simply be run again. A key that
+connect did not issue to this machine, such as one from the dashboard, is
+refused and must be revoked in the dashboard; `--keep-key` then removes the
+local configuration and leaves the key working.
 
 **It removes only what it can show it wrote.** Each config belongs to you and
 holds your other servers, so every removal is gated on evidence: a Brain key on
@@ -223,16 +233,9 @@ marketplace. Anything unproven is reported and left where it is — a
 `disconnect` that deletes somebody's unrelated `brain` server is worse than one
 that leaves ours behind, because the second is visible and the first is not.
 
-Two things it deliberately does not do:
-
-- **It does not revoke the key.** The key keeps working after the last local
-  trace of it is gone, and only the dashboard can retire it. So that is the
-  closing instruction rather than a silent API call from a cleanup command —
-  somebody who runs `disconnect` to cut this machine's access should not walk
-  away believing they have.
-- **It does not delete the `.brain-backup` copies.** Those are your own config
-  from before Brain touched it, and deleting them is the one step here that
-  cannot be undone. They are named instead.
+It does not delete the `.brain-backup` copies. Those are your own config from
+before Brain touched it, and deleting them is the one step here that cannot be
+undone. They are named instead.
 
 Add `--dry-run` to see the list without changing anything, `--client <id>` to
 clean up one client, or `--keep-skills` to take the servers out and leave the
@@ -251,6 +254,7 @@ shared skills for whatever else reads them.
 | `--machine <name>` | What to call this machine on the approval screen |
 | `--no-browser` | Print the URL instead of opening one |
 | `--keep-skills` | `disconnect` only: leave `~/.agents/skills` alone |
+| `--keep-key` | `disconnect` only: leave this machine's key working instead of revoking it first |
 | `--dry-run` | Say what would change, write nothing |
 
 ## The skills
@@ -321,6 +325,7 @@ Brain's public HTTP API directly.
 |---|---|
 | `api_key` | A **namespace** key with `space:create`. Each project gets its own space in that namespace, created on first use. A key bound to one space is refused, and the session says so |
 | `brain_url` | The one Brain the plugin talks to, e.g. `https://api.arc-labs.ai`, or `http://localhost:8080` for the local stack (`connect --local` writes that). Required, no default. The hooks call it directly, and the plugin's MCP server is brain-mcp on stdio, started by `hooks/brain/mcp-server.mjs` against the same URL, so tools and hooks cannot reach different Brains |
+| `brain_space` | A fixed space slug the MCP launcher uses for every folder. Empty or blank keeps per-folder routing. `brain connect` writes this option. |
 | `subject` | The user id every write and recall is filed under, so extraction can build entities about you. Empty means a hash of your git `user.email` (else of the OS user). The email itself is never sent |
 
 ### Which space
@@ -436,7 +441,7 @@ same `skills/`, never another copy of the skills.
 | Client | MCP server | Skills | `disconnect` undoes it with |
 |---|---|---|---|
 | Claude Code | the **plugin** — carries the hooks, the skills, brain-mcp on stdio, and the key in your OS keychain; its one `brain_url` option is the backend this install connected to | bundled with the plugin | `claude plugin uninstall brain@arc-labs`, then the `arc-labs` marketplace once nothing else is installed from it |
-| Codex CLI | `codex mcp add` (it owns its TOML) | `~/.agents/skills` | `codex mcp remove brain` |
+| Codex CLI | `$CODEX_HOME/config.toml` or `~/.codex/config.toml` | `~/.agents/skills` | `codex mcp remove brain` |
 | Cursor | `~/.cursor/mcp.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
 | VS Code | `…/Code/User/mcp.json`, under `servers` | `~/.copilot/skills` | the `brain` entry, if its bearer is a Brain key |
 | Claude Desktop | `…/claude_desktop_config.json` | **none on this machine** — Settings → Capabilities takes a `.zip` | the `brain` entry, if it runs `@brain-db/mcp` |
