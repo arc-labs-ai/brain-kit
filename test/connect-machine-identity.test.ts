@@ -140,7 +140,10 @@ describe("connect machine identity", () => {
           request,
           saved: !options.dryRun && existsSync(configPath) ? savedId() : undefined,
         });
-        return Response.json(session());
+        return Response.json(session(), {
+          status: 201,
+          headers: { Location: `${BEGIN}/${SESSION.session_id}` },
+        });
       }
       if (path === `${BEGIN}/${SESSION.session_id}/stream`) {
         return new Response(frames(status), {
@@ -149,12 +152,16 @@ describe("connect machine identity", () => {
       }
       if (path === `${BEGIN}/${SESSION.session_id}/claim` && status === "approved") {
         return Response.json({
+          id: "key-fixture",
           api_key: "brain_fixture_key",
           namespace: "fixture",
           space: "personal",
           backend_url: options.backendUrl,
           mcp_url: `${options.backendUrl}/mcp`,
         });
+      }
+      if (path === `${BEGIN}/${SESSION.session_id}` && init?.method === "PATCH") {
+        return Response.json({ status: "reported" });
       }
       if (path === "/v1/connect/config") {
         return Response.json({ mcp_url: `${options.backendUrl}/mcp` });
@@ -383,7 +390,10 @@ describe("connect machine identity", () => {
             waiting.push(response);
             if (waiting.length === 2) {
               for (const pending of waiting) {
-                pending.writeHead(200, { "content-type": "application/json" });
+                pending.writeHead(201, {
+                  "content-type": "application/json",
+                  Location: `${BEGIN}/${SESSION.session_id}`,
+                });
                 pending.end(JSON.stringify(session()));
               }
             }

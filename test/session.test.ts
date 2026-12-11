@@ -27,6 +27,7 @@ const SESSION_BODY = {
 };
 
 const GRANT_BODY = {
+  id: "key-fixture",
   api_key: "brain_live_abc",
   namespace: "acme",
   space: "default",
@@ -119,6 +120,7 @@ describe("parsing a begin response", () => {
 describe("parsing a claim response", () => {
   it("accepts a complete one", () => {
     const grant = parseGrant(GRANT_BODY, "https://fallback.test");
+    expect(grant.id).toBe("key-fixture");
     expect(grant.apiKey).toBe("brain_live_abc");
     expect(grant.namespace).toBe("acme");
     expect(grant.space).toBe("default");
@@ -127,7 +129,7 @@ describe("parsing a claim response", () => {
 
   it("has no space when the server reported none", () => {
     const grant = parseGrant(
-      { api_key: "k", namespace: "n", space: null },
+      { id: "key-fixture", api_key: "k", namespace: "n", space: null },
       "https://fallback.test",
     );
     expect(grant.space).toBeNull();
@@ -135,7 +137,7 @@ describe("parsing a claim response", () => {
 
   it("falls back to the address we dialled for the backend", () => {
     const grant = parseGrant(
-      { api_key: "k", namespace: "n", space: null },
+      { id: "key-fixture", api_key: "k", namespace: "n", space: null },
       "https://fallback.test",
     );
     expect(grant.backendUrl).toBe("https://fallback.test");
@@ -143,12 +145,24 @@ describe("parsing a claim response", () => {
 
   /** Configuring a client with no key is the failure this prevents. */
   it("refuses a response with no key", () => {
-    expect(() => parseGrant({ namespace: "n", space: null }, BACKEND)).toThrow(
-      ConnectError,
-    );
     expect(() =>
-      parseGrant({ api_key: "", namespace: "n", space: null }, BACKEND),
+      parseGrant({ id: "key-fixture", namespace: "n", space: null }, BACKEND),
     ).toThrow(ConnectError);
+    expect(() =>
+      parseGrant(
+        { id: "key-fixture", api_key: "", namespace: "n", space: null },
+        BACKEND,
+      ),
+    ).toThrow(ConnectError);
+  });
+
+  it.each([undefined, "", " \t", 42])("refuses a claim ID of %j", async (id) => {
+    const { fetch } = stubFetch([() => json({ ...GRANT_BODY, id })]);
+    const client = new ConnectClient({ backendUrl: BACKEND, fetch });
+    await expect(client.claim(parseSession(SESSION_BODY))).rejects.toMatchObject({
+      kind: "malformed",
+      message: expect.stringContaining('"id"'),
+    });
   });
 });
 
@@ -160,7 +174,7 @@ describe("claim space validation", () => {
     ["numeric", { space: 42 }],
   ])("refuses an invalid claim space (%s)", async (_case, selector) => {
     const { fetch } = stubFetch([
-      () => json({ api_key: "k", namespace: "n", ...selector }),
+      () => json({ id: "key-fixture", api_key: "k", namespace: "n", ...selector }),
     ]);
     const client = new ConnectClient({ backendUrl: BACKEND, fetch, delay: noWait });
 
@@ -174,7 +188,11 @@ describe("claim space validation", () => {
 describe("the secret", () => {
   it("travels in a header and never in a URL", async () => {
     const { fetch, calls } = stubFetch([
-      () => json(SESSION_BODY),
+      () =>
+        Response.json(SESSION_BODY, {
+          status: 201,
+          headers: { Location: `/v1/connect/sessions/${SESSION_BODY.session_id}` },
+        }),
       () => json(GRANT_BODY),
     ]);
     const client = new ConnectClient({ backendUrl: BACKEND, fetch, delay: noWait });
@@ -196,8 +214,9 @@ describe("the secret", () => {
 
     const claim = calls[1];
     expect(claim?.url).not.toContain(SESSION_BODY.session_secret);
-    const headers = claim?.init.headers as Record<string, string>;
-    expect(headers["x-connect-secret"]).toBe(SESSION_BODY.session_secret);
+    expect(new Headers(claim?.init.headers).get("x-connect-secret")).toBe(
+      SESSION_BODY.session_secret,
+    );
   });
 });
 
@@ -341,7 +360,7 @@ describe("failures a caller has to branch on", () => {
       [401, "unauthorized"],
       [404, "gone"],
       [409, "already-collected"],
-      [429, "server"],
+      [429, "rate-limited"],
       [501, "unsupported"],
       [503, "server"],
     ];
@@ -362,7 +381,10 @@ describe("failures a caller has to branch on", () => {
   it("passes a double-collect's detail through verbatim", async () => {
     const detail =
       "this session's credential has already been collected — if that was not you, revoke the key in the dashboard";
-    const { fetch } = stubFetch([() => json(SESSION_BODY), () => json({ detail }, 409)]);
+    const { fetch } = stubFetch([
+      () => json(SESSION_BODY, 201),
+      () => json({ detail }, 409),
+    ]);
     const client = new ConnectClient({ backendUrl: BACKEND, fetch, delay: noWait });
     const session = await client.begin({
       machine: "laptop",

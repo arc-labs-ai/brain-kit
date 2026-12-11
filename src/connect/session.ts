@@ -5,19 +5,14 @@
  *   begin   POST /v1/connect/sessions          → id, secret, code, approve_url
  *   watch   GET  …/{id}/stream   (SSE)         → pending … approved | denied | …
  *   claim   POST …/{id}/claim                  → the credential, once
+ *   report  PATCH …/{id}                      → app installation outcomes
+ *   revoke  DELETE /v1/connect/keys/self       → this machine's key, retired
  * ```
  *
  * The secret always travels in a header, never in a URL: a URL lands in access
  * logs, proxy logs and shell history, and the secret is what guards the key.
  *
- * ## What this file is mostly about
- *
- * Not the happy path — that is three requests. It is about the ways a laptop
- * fails mid-handoff. The stream will drop: wifi flaps, a lid closes, a VPN
- * reconnects. So `watch` reconnects, and reconnecting is safe because the
- * server reports the session's *current* state at the top of every stream
- * rather than only announcing transitions. A client that slept through the
- * approval is told about it the moment it comes back.
+ * `watch` reconnects when the approval stream drops.
  */
 
 import { readEvents } from "./sse.js";
@@ -46,6 +41,7 @@ export type Session = {
 
 /** Everything needed to configure a client. */
 export type Grant = {
+  id: string;
   apiKey: string;
   namespace: string;
   space: string | null;
@@ -76,10 +72,13 @@ export type ConnectErrorKind =
   | "gone"
   /** The secret is not this session's. */
   | "unauthorized"
+  /** The credential is valid but not allowed to do this. */
+  | "forbidden"
   /** A credential for this session was already collected by somebody. */
   | "already-collected"
   /** The server refused for its own reasons. Retry. */
   | "server"
+  | "rate-limited"
   /** This deployment does not offer the browser handoff. */
   | "unsupported"
   /** The caller cancelled. */
@@ -166,7 +165,7 @@ export type ConnectClientOptions = {
   /** Overridable for tests; defaults to global `fetch`. */
   fetch?: typeof globalThis.fetch;
   /**
-   * How the client waits between reconnects. Overridable for tests.
+   * How the client waits between reconnects and after a rate limit.
    *
    * A seam rather than a fake clock: the retry schedule is real behaviour with
    * a real cost — six barren attempts is about seventeen seconds of someone's
@@ -189,7 +188,7 @@ export class ConnectClient {
     this.delay = options.delay ?? sleep;
   }
 
-  /** Open a session for this machine. */
+  /** Open a session for this machine. The gateway returns 201 and the session item URL in Location. */
   async begin(input: {
     machine: string;
     machineId: string;
@@ -374,15 +373,72 @@ export class ConnectClient {
     return parseGrant(await this.json(response), this.base);
   }
 
-  /** One request, with this client's conventions applied. */
+  async reportApps(
+    session: Session,
+    apps: { configured: string[]; failed: string[] },
+  ): Promise<void> {
+    try {
+      const response = await this.send(
+        "PATCH",
+        `/v1/connect/sessions/${encodeURIComponent(session.sessionId)}`,
+        {
+          secret: session.secret,
+          body: { apps },
+          signal: AbortSignal.timeout(5_000),
+          retry429: false,
+          redirect: "error",
+        },
+      );
+      await response.body?.cancel();
+    } catch (error) {
+      if (error instanceof ConnectError && error.kind === "unauthorized") return;
+      throw error;
+    }
+  }
+
+  /**
+   * Revoke the computer key this machine was granted, authenticated by that
+   * key. Resolves once the server has acknowledged it; a key that is already
+   * revoked is acknowledged again.
+   *
+   * Throws `unauthorized` when this Brain does not know the key, `forbidden`
+   * when the key is not one a machine may revoke itself, and a retryable
+   * error when the server cannot answer.
+   */
+  async revokeOwnKey(apiKey: string): Promise<void> {
+    let response: Response;
+    try {
+      response = await this.send("DELETE", "/v1/connect/keys/self", {
+        bearer: apiKey,
+        signal: AbortSignal.timeout(10_000),
+        redirect: "error",
+      });
+    } catch (error) {
+      if (!(error instanceof ConnectError)) throw error;
+      if (error.kind === "unauthorized") {
+        throw new ConnectError(
+          "unauthorized",
+          `${this.base} does not recognise this machine's key.`,
+        );
+      }
+      throw error;
+    }
+    await response.body?.cancel();
+  }
+
+  /** Send a request using the connect session's HTTP policy. */
   private async send(
     method: string,
     path: string,
     init?: {
       body?: unknown;
       secret?: string;
+      /** An API key sent as the bearer credential. */
+      bearer?: string;
       signal?: AbortSignal;
       accept?: string;
+      retry429?: boolean;
+      redirect?: RequestInit["redirect"];
     },
   ): Promise<Response> {
     const headers: Record<string, string> = {
@@ -391,17 +447,25 @@ export class ConnectClient {
     if (init?.body !== undefined) headers["content-type"] = "application/json";
     // In a header, never the URL.
     if (init?.secret) headers[SECRET_HEADER] = init.secret;
+    if (init?.bearer) headers.authorization = `Bearer ${init.bearer}`;
 
     let response: Response;
     try {
-      response = await this.http(`${this.base}${path}`, {
-        method,
-        headers,
-        body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-        signal: init?.signal,
-      });
+      response = await fetchFromCli(
+        this.http,
+        `${this.base}${path}`,
+        {
+          method,
+          headers,
+          body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+          signal: init?.signal,
+          redirect: init?.redirect,
+        },
+        init?.retry429 === false ? 0 : 15_000,
+        this.delay,
+      );
     } catch (err) {
-      if (isAbort(err)) throw err;
+      if (isAbort(err) || err instanceof ConnectError) throw err;
       // Names the address and stops. The advice belongs to whoever is
       // printing this — a message that carries its own remedy ends up saying
       // it twice when the caller adds one.
@@ -425,6 +489,11 @@ export class ConnectClient {
           "unauthorized",
           "This machine is not the one that opened the request. Run connect again to start a new one.",
         );
+      case 403:
+        return new ConnectError(
+          "forbidden",
+          detail ?? "The server does not allow this request.",
+        );
       case 404:
         return new ConnectError(
           "gone",
@@ -440,8 +509,8 @@ export class ConnectClient {
         );
       case 429:
         return new ConnectError(
-          "server",
-          "Too many connect requests from this address. Wait a few minutes and try again.",
+          "rate-limited",
+          "The server is limiting connect requests.",
         );
       case 501:
         return new ConnectError(
@@ -499,6 +568,7 @@ type SessionWire = {
 };
 
 type GrantWire = {
+  id: string;
   api_key: string;
   namespace: string;
   space: string | null;
@@ -562,6 +632,7 @@ export function parseSession(body: unknown): Session {
 export function parseGrant(body: unknown, fallbackBackend: string): Grant {
   const raw = asObject(body);
   const wire: GrantWire = {
+    id: requireString(raw, "id"),
     api_key: requireString(raw, "api_key"),
     namespace: requireString(raw, "namespace"),
     space: raw.space === null ? null : requireString(raw, "space"),
@@ -569,6 +640,7 @@ export function parseGrant(body: unknown, fallbackBackend: string): Grant {
     mcp_url: optionalString(raw, "mcp_url"),
   };
   return {
+    id: wire.id,
     apiKey: wire.api_key,
     namespace: wire.namespace,
     space: wire.space,
@@ -626,6 +698,52 @@ async function problemDetail(response: Response): Promise<string | undefined> {
     // Not JSON, or empty. The status code is the whole story then.
   }
   return undefined;
+}
+
+export async function fetchFromCli(
+  fetchImpl: typeof globalThis.fetch,
+  url: string,
+  init: RequestInit,
+  retryBudgetMs: number,
+  delay: (ms: number, signal?: AbortSignal) => Promise<void> = sleep,
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Brain-Client", "cli");
+  const request = { ...init, headers };
+  const started = performance.now();
+  const response = await fetchImpl(url, request);
+  if (response.status !== 429 || retryBudgetMs === 0) return response;
+
+  const wait = retryAfterMs(response.headers.get("Retry-After"));
+  if (wait === undefined || wait >= retryBudgetMs - (performance.now() - started)) {
+    return response;
+  }
+
+  await response.body?.cancel();
+  const signal = init.signal ?? undefined;
+  await delay(wait, signal);
+  signal?.throwIfAborted();
+  return fetchImpl(url, request);
+}
+
+function retryAfterMs(value: string | null): number | undefined {
+  const text = value?.trim();
+  if (!text) return undefined;
+  if (/^\d+$/.test(text)) {
+    const ms = Number(text) * 1_000;
+    return Number.isSafeInteger(ms) ? ms : undefined;
+  }
+  if (
+    !/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(
+      text,
+    )
+  ) {
+    return undefined;
+  }
+  const date = new Date(text);
+  return date.toUTCString() === text
+    ? Math.max(0, date.getTime() - Date.now())
+    : undefined;
 }
 
 function isAbort(err: unknown): boolean {
