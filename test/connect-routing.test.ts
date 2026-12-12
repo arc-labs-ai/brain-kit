@@ -220,7 +220,7 @@ describe("connect app routing", () => {
     expect(servers(cursor).brain).toEqual(servers(desktop).brain);
   });
 
-  it("uses the identity slug, clears selectors for an ID-only reply, and skips whoami on override", async () => {
+  it("uses the identity space, pins a slugless space by its id, and skips whoami on override", async () => {
     seedFixedEntries();
     const options = { ...OPTIONS, apiKey: API_KEY };
     const withSlug = directIdentity({ space: "approved" });
@@ -233,12 +233,13 @@ describe("connect app routing", () => {
     expect(output).not.toContain(IDENTITY_WARNING);
 
     output = "";
-    const withId = directIdentity({ space_id: "018f23b9-5b80-7000-8000-000000000001" });
+    const spaceId = "018f23b9-5b80-7000-8000-000000000001";
+    const unnamed = directIdentity({ space_id: spaceId, space: spaceId });
     expect(await connect(options)).toBe(0);
-    expect(withId).toHaveBeenCalledTimes(1);
-    expectCursor();
-    expectDesktop();
-    expect(output).toContain(IDENTITY_WARNING);
+    expect(unnamed).toHaveBeenCalledTimes(1);
+    expectCursor(spaceId);
+    expectDesktop(spaceId);
+    expect(output).not.toContain(IDENTITY_WARNING);
     expect(output).not.toContain(OVERRIDE_WARNING);
     expect(output).not.toContain(FOLDER_WARNING);
 

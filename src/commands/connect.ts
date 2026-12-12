@@ -94,7 +94,7 @@ type Routing =
   | { kind: "project-folder" }
   /** A dry run of the browser handoff: the space is chosen when someone approves. */
   | { kind: "on-approval" }
-  | { kind: "unresolved"; reason: "namespace-override" | "identity-no-slug" };
+  | { kind: "unresolved"; reason: "namespace-override" | "identity-no-space" };
 
 type ConnectGrant = Omit<Grant, "id" | "space"> & { routing: Routing };
 type BrowserHandoff = {
@@ -601,7 +601,7 @@ async function directGrant(options: ConnectOptions): Promise<ConnectGrant | numb
     namespace: identity.namespace,
     routing:
       identity.space === undefined
-        ? { kind: "unresolved", reason: "identity-no-slug" }
+        ? { kind: "unresolved", reason: "identity-no-space" }
         : { kind: "fixed", space: identity.space },
   };
 }
@@ -690,6 +690,8 @@ async function whoami(backendUrl: string, apiKey: string): Promise<Identity> {
     if (namespace === undefined) {
       return { kind: "unreachable", detail: "it answered without a namespace" };
     }
+    // `space` is the space's slug, or its id when it has no slug: either one
+    // addresses it in `X-Brain-Space`.
     const space = readString(body, "space");
     const trimmed = space?.trim();
     return { kind: "ok", namespace, space: trimmed ? trimmed : undefined };
