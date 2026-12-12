@@ -56,8 +56,10 @@ import {
   ownsEntry,
   readServer,
   removeMarketplace,
+  removeSkillArchives,
   removeSkills,
   resolveClients,
+  skillArchivesDir,
   uninstall,
 } from "../clients/index.js";
 import { ConnectClient, ConnectError } from "../connect/index.js";
@@ -152,7 +154,12 @@ export async function disconnect(options: DisconnectOptions): Promise<number> {
   // Only the copies carrying our marker are touched.
   const dirs = allSkillDirs();
   const where = dirs.join(" and ");
-  const skills = options.keepSkills ? [] : removeSkills(options.dryRun, dirs);
+  const skills = options.keepSkills
+    ? []
+    : [
+        ...removeSkills(options.dryRun, dirs),
+        ...removeSkillArchives(options.dryRun, skillArchivesDir()),
+      ];
   if (options.keepSkills) {
     item("skip", "skills", `left in ${where} — --keep-skills`);
   } else if (skills.length === 0) {

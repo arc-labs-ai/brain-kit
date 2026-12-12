@@ -53,8 +53,10 @@ Apps configured for stdio launch the MCP server locally.
     ✓ Copilot CLI       added ~/.copilot/mcp-config.json — remote over HTTP
     ✓ skill: brain-memory  ~/.agents/skills/brain-memory
     ✓ skill: brain-memory  ~/.copilot/skills/brain-memory
-    ! Claude Desktop    has the tools and no skill — add them in Settings →
-                        Capabilities, which takes a .zip of each skill directory
+    ✓ archive: brain-memory  built ~/.agents/skills-dist/brain-memory.zip
+    ! Claude Desktop    needs its skills uploaded by hand: upload each .zip in
+                        Settings → Capabilities → Skills → Upload skill,
+                        from ~/.agents/skills-dist
 
   next
     Pick up the new server:
@@ -485,7 +487,7 @@ same `skills/`, never another copy of the skills.
 | Codex CLI | `$CODEX_HOME/config.toml` or `~/.codex/config.toml` | `~/.agents/skills` | `codex mcp remove brain` |
 | Cursor | `~/.cursor/mcp.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
 | VS Code | `…/Code/User/mcp.json`, under `servers` | `~/.copilot/skills` | the `brain` entry, if its bearer is a Brain key |
-| Claude Desktop | `…/claude_desktop_config.json` | **none on this machine** — Settings → Capabilities takes a `.zip` | the `brain` entry, if it runs `@brain-db/mcp` |
+| Claude Desktop | `…/claude_desktop_config.json` | **uploaded by hand** — connect builds one `.zip` per skill in `~/.agents/skills-dist` | the `brain` entry, if it runs `@brain-db/mcp`; the archives |
 | Windsurf | `~/.codeium/windsurf/mcp_config.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
 | Zed | `~/.config/zed/settings.json` (`%APPDATA%\Zed\` on Windows), under `context_servers` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
 | Cline | `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_MCP_SETTINGS_PATH`, `$CLINE_DATA_DIR` and `$CLINE_DIR` move it) | `~/.agents/skills`, once Settings → Features → Enable Skills is on | the `brain` entry, if its bearer is a Brain key |
@@ -519,9 +521,14 @@ answers for the same tools, which is what `doctor` checks for. A skill already
 there that this tool did not install is left alone.
 
 Claude Desktop reads no skills directory on this machine: its skills are
-uploaded to the app as a `.zip`. `connect` and `doctor` both say so rather than
-reporting a clean success, because a client with the tools and no skill has the
-whole surface and no idea which tool answers the question.
+uploaded to the app as a `.zip` holding the skill's folder at its top level.
+`connect` builds one archive per skill in `~/.agents/skills-dist` (an unchanged
+skill keeps its archive byte for byte) and names that folder; dragging each
+archive into Settings → Capabilities → Skills → Upload skill is the one step
+left to you, because the app offers no way to install a skill from outside it.
+`doctor` keeps saying so, since a client with the tools and no skill has the
+whole surface and no idea which tool answers the question. `disconnect` removes
+the archives.
 
 Every JSON file is merged, not replaced: existing servers are preserved, a
 backup is written to `<file>.brain-backup` before the first change, the write

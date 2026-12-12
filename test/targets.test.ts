@@ -622,7 +622,7 @@ describe("the skill each client gets alongside the tools", () => {
       const skills = target.skills;
       if (skills.kind === "directory") {
         expect(skills.path, target.id).toMatch(/skills$/);
-      } else if (skills.kind === "none") {
+      } else if (skills.kind === "upload") {
         expect(skills.step, `${target.id} says nothing about its missing skill`).toMatch(
           /\S/,
         );
@@ -665,10 +665,10 @@ describe("the skill each client gets alongside the tools", () => {
   });
 
   /** Its skills are uploaded to the app; it reads no directory here. */
-  it("says Claude Desktop has no skills directory on this machine", () => {
+  it("says Claude Desktop takes its skills as uploads", () => {
     const skills = surfaceOf("claude-desktop");
-    expect(skills.kind).toBe("none");
-    if (skills.kind !== "none") throw new Error("unreachable");
+    expect(skills.kind).toBe("upload");
+    if (skills.kind !== "upload") throw new Error("unreachable");
     expect(skills.step).toContain("Settings");
   });
 

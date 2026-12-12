@@ -174,7 +174,8 @@ function remoteHeaders(spec: RemoteSpec): Record<string, string> {
 export type SkillSurface =
   | { kind: "directory"; path: string }
   | { kind: "plugin" }
-  | { kind: "none"; step: string };
+  /** The app takes skills only as uploaded archives; connect builds them. */
+  | { kind: "upload"; step: string };
 
 export type ClientTarget = {
   id: string;
@@ -283,6 +284,11 @@ function zedConfigDir(): string {
  */
 export function agentSkillsDir(): string {
   return join(homedir(), ".agents", "skills");
+}
+
+/** Where connect builds the skill archives a client takes only as uploads. */
+export function skillArchivesDir(): string {
+  return join(homedir(), ".agents", "skills-dist");
 }
 
 /**
@@ -405,10 +411,10 @@ export function targets(): ClientTarget[] {
       },
       evidence: [join(support, "Claude")],
       // Skills are uploaded to the app as an archive; it reads no directory on
-      // this machine, so there is nothing for an installer to write.
+      // this machine. connect builds the archives; the upload is the user's.
       skills: {
-        kind: "none",
-        step: "add them in Settings → Capabilities, which takes a .zip of each skill directory",
+        kind: "upload",
+        step: "upload each .zip in Settings → Capabilities → Skills → Upload skill",
       },
       restart: "quit Claude Desktop completely and reopen it",
       // stdio ONLY — see `transports` on ClientTarget. A `url` entry in

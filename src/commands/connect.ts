@@ -29,7 +29,9 @@ import {
   installForConnect,
   installSkills,
   knownIds,
+  packageSkills,
   resolveClients,
+  skillArchivesDir,
   skillDirs,
 } from "../clients/index.js";
 import { serverPackageSpec } from "../clients/install.js";
@@ -243,12 +245,31 @@ export async function connect(options: ConnectOptions): Promise<number> {
     }
   }
 
-  // A client with the tools and no skill is the one state this installer
-  // cannot fix for the user, so it is named rather than left to look like a
-  // clean success.
-  for (const client of present) {
-    if (client.skills.kind !== "none") continue;
-    item("warn", client.label, `has the tools and no skill — ${client.skills.step}`);
+  // A client that takes skills only as uploads gets the archives built; the
+  // upload is the one step left to the user, so it names the folder to drag from.
+  const uploads = present.filter((client) => client.skills.kind === "upload");
+  if (uploads.length > 0) {
+    const archives = skillArchivesDir();
+    const built = packageSkills(options.dryRun, archives);
+    for (const archive of built) {
+      item(
+        archive.status === "failed"
+          ? "fail"
+          : archive.status === "skipped"
+            ? "skip"
+            : "ok",
+        `archive: ${archive.name}`,
+        archive.detail,
+      );
+    }
+    for (const client of uploads) {
+      if (client.skills.kind !== "upload") continue;
+      item(
+        "warn",
+        client.label,
+        `${options.dryRun ? "would need" : "needs"} its skills uploaded by hand: ${client.skills.step}, from ${archives}`,
+      );
+    }
   }
 
   if (options.dryRun) {

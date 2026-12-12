@@ -26,6 +26,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
   SERVER_NAME,
   activePluginFolder,
@@ -37,6 +38,7 @@ import {
   installedSkills,
   isRemote,
   readServer,
+  skillArchivesDir,
   targetById,
   targets,
 } from "../clients/index.js";
@@ -125,8 +127,15 @@ export async function doctor(options: DoctorOptions): Promise<number> {
   // the knowledge of when to use them, and no amount of writing files fixes
   // it, so it is reported every run rather than once at install.
   for (const target of targets()) {
-    if (target.skills.kind !== "none" || !detect(target)) continue;
-    item("warn", target.label, `has the tools and no skill — ${target.skills.step}`);
+    if (target.skills.kind !== "upload" || !detect(target)) continue;
+    const archives = skillArchivesDir();
+    item(
+      "warn",
+      target.label,
+      existsSync(archives)
+        ? `reads no skills directory — ${target.skills.step}, from ${archives}`
+        : `reads no skills directory — run connect to build the archives, then ${target.skills.step}`,
+    );
   }
   if (drift.length > 0) {
     item(

@@ -33,12 +33,14 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { zipDirectory } from "../fs/zip.js";
 
 /**
  * Where this package's own skills live on disk.
@@ -202,6 +204,69 @@ function removeFrom(target: string, dryRun: boolean): SkillResult[] {
       results.push({ name, status: "failed", detail: String(err) });
     }
   }
+  return results;
+}
+
+/**
+ * Build `<dir>/<skill>.zip` for every bundled skill, each holding the skill's
+ * folder at its top level, which is the layout Claude's skill upload takes.
+ * An archive whose bytes are already current is left as it is.
+ */
+export function packageSkills(dryRun: boolean, dir: string): SkillResult[] {
+  const source = bundledSkillsDir();
+  const results: SkillResult[] = [];
+  for (const name of readdirSync(source)) {
+    const from = join(source, name);
+    if (!isSkill(from)) continue;
+    const to = join(dir, `${name}.zip`);
+    try {
+      const archive = zipDirectory(from, name);
+      const current = existsSync(to) ? readFileSync(to) : undefined;
+      if (current?.equals(archive)) {
+        results.push({ name, status: "skipped", detail: `${to} is current` });
+        continue;
+      }
+      const verb = current ? "update" : "build";
+      if (dryRun) {
+        results.push({ name, status: "skipped", detail: `would ${verb} ${to}` });
+        continue;
+      }
+      mkdirSync(dir, { recursive: true });
+      const temp = `${to}.${process.pid}.tmp`;
+      writeFileSync(temp, archive);
+      renameSync(temp, to);
+      results.push({
+        name,
+        status: current ? "updated" : "installed",
+        detail: `${current ? "updated" : "built"} ${to}`,
+      });
+    } catch (err) {
+      results.push({ name, status: "failed", detail: `${to}: ${String(err)}` });
+    }
+  }
+  return results;
+}
+
+/** Remove the archives `packageSkills` builds, and `dir` once it is empty. */
+export function removeSkillArchives(dryRun: boolean, dir: string): SkillResult[] {
+  if (!existsSync(dir)) return [];
+  const results: SkillResult[] = [];
+  for (const name of readdirSync(bundledSkillsDir())) {
+    const path = join(dir, `${name}.zip`);
+    if (!existsSync(path)) continue;
+    if (dryRun) {
+      results.push({ name, status: "skipped", detail: `would remove ${path}` });
+      continue;
+    }
+    try {
+      rmSync(path, { force: true });
+      results.push({ name, status: "removed", detail: `removed ${path}` });
+    } catch (err) {
+      results.push({ name, status: "failed", detail: String(err) });
+    }
+  }
+  if (!dryRun && readdirSync(dir).length === 0)
+    rmSync(dir, { recursive: true, force: true });
   return results;
 }
 
