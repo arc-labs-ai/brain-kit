@@ -124,7 +124,7 @@ describe("the backend", () => {
 
   it("is the local stack with --local", () => {
     expect(parse(["--local"]).backendUrl).toBe(LOCAL_BACKEND);
-    expect(LOCAL_BACKEND).toBe("http://localhost:8080");
+    expect(LOCAL_BACKEND).toBe("http://127.0.0.1:8080");
   });
 
   it("is the named URL without its trailing slash", () => {

@@ -8,7 +8,8 @@
  */
 
 import { knownIds } from "./clients/index.js";
-import { connect, defaultMachineName, disconnect, doctor } from "./commands/index.js";
+import { connect, disconnect, doctor } from "./commands/index.js";
+import { machineName } from "./connect/index.js";
 import { say } from "./ui.js";
 
 export type Parsed = {
@@ -25,6 +26,7 @@ export type Parsed = {
   /** Read the key from stdin; `main` does, before dispatch. */
   keyFromStdin: boolean;
   namespace: string | undefined;
+  /** `--machine`, else the OS's name for this machine. */
   machine: string;
   /** `disconnect` only: leave the shared skills where they are. */
   keepSkills: boolean;
@@ -33,7 +35,7 @@ export type Parsed = {
 };
 
 /** The gateway of the local development stack, chosen by `--local`. */
-export const LOCAL_BACKEND = "http://localhost:8080";
+export const LOCAL_BACKEND = "http://127.0.0.1:8080";
 
 export class UsageError extends Error {
   constructor(message: string) {
@@ -63,7 +65,7 @@ export function parse(argv: string[]): Parsed {
     apiKey: process.env.BRAIN_MCP_API_KEY,
     keyFromStdin: false,
     namespace: undefined,
-    machine: defaultMachineName(),
+    machine: "",
     keepSkills: false,
     keepKey: false,
   };
@@ -143,6 +145,7 @@ export function parse(argv: string[]): Parsed {
     }
   }
 
+  parsed.machine = parsed.machine.trim() || machineName();
   parsed.backendUrl = parsed.backendUrl?.trim().replace(/\/+$/, "") || undefined;
   // Not stripped of a trailing slash: this is a full endpoint path (`…/mcp`),
   // not a base, and trimming it would be trimming someone's route.
@@ -176,11 +179,13 @@ export const USAGE = `
     --namespace <name>   label the install with this namespace instead of
                          asking the backend which one the key belongs to
     --machine <name>     what to call this machine on the approval screen
+                         (default: the computer's name)
     --no-browser         print the URL instead of opening one
     --keep-skills        disconnect: leave the shared skills in place
     --keep-key           disconnect: leave this machine's key working
                          (by default it is revoked first)
-    --dry-run            say what would change, write nothing
+    --dry-run            say what would change, write nothing; connect
+                         opens no approval request
     -h, --help           this
     -v, --version        print the version
 `;

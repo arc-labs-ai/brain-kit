@@ -401,7 +401,7 @@ function supportsPluginSpace(bin: string, id: string): boolean {
  * that gateway directly, and its MCP server is brain-mcp on stdio pointed at
  * the same gateway, so the two cannot reach different Brains. The URL is the
  * backend this install was granted against; with `--local` that is
- * `http://localhost:8080`.
+ * `http://127.0.0.1:8080`.
  */
 function pluginConfig(spec: ServerSpec): Record<string, string> {
   return spec.transport === "http"

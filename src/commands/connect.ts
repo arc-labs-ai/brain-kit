@@ -18,7 +18,7 @@
  * terminal the person is actually looking at, not buried under the URL.
  */
 
-import { homedir, hostname, userInfo } from "node:os";
+import { homedir } from "node:os";
 import {
   type ClientTarget,
   type Outcome,
@@ -88,6 +88,8 @@ export type ConnectOptions = {
 type Routing =
   | { kind: "fixed"; space: string }
   | { kind: "project-folder" }
+  /** A dry run of the browser handoff: the space is chosen when someone approves. */
+  | { kind: "on-approval" }
   | { kind: "unresolved"; reason: "namespace-override" | "identity-no-slug" };
 
 type ConnectGrant = Omit<Grant, "id" | "space"> & { routing: Routing };
@@ -143,6 +145,8 @@ export async function connect(options: ConnectOptions): Promise<number> {
       if (typeof direct === "number") return direct;
       grant = direct;
       machineIdFor(homedir(), options.dryRun);
+    } else if (options.dryRun) {
+      grant = await preview(options);
     } else {
       const machineId = machineIdFor(homedir(), options.dryRun);
       const browser = await handoff(options, present, machineId);
@@ -157,14 +161,20 @@ export async function connect(options: ConnectOptions): Promise<number> {
   // What arrived. The key is masked rather than hidden entirely: seeing a
   // prefix is how someone matches this against a row in the dashboard's key
   // list later, and it is the proof that a real credential came back.
-  section("granted");
-  field(
-    "namespace",
-    grant.routing.kind === "fixed"
-      ? `${grant.namespace} / ${grant.routing.space}`
-      : grant.namespace,
-  );
-  field("key", mask(grant.apiKey));
+  if (grant.routing.kind === "on-approval") {
+    section("would be granted");
+    field("namespace", dim("chosen when you approve"));
+    field("key", dim("created when you approve"));
+  } else {
+    section("granted");
+    field(
+      "namespace",
+      grant.routing.kind === "fixed"
+        ? `${grant.namespace} / ${grant.routing.space}`
+        : grant.namespace,
+    );
+    field("key", mask(grant.apiKey));
+  }
 
   const spec = specFor(grant, options);
   field(
@@ -290,6 +300,30 @@ function markOf(status: Outcome["status"]): Mark {
     case "failed":
       return "fail";
   }
+}
+
+/**
+ * A dry run of the browser handoff.
+ *
+ * Opens no session: the backend records nothing, no code is shown and nothing
+ * waits for an approval. The one request is the read-only
+ * `GET /v1/connect/config`, so the preview points clients at the endpoint the
+ * deployment would hand out. The grant carries no key; a dry run writes nothing
+ * that could use one.
+ */
+async function preview(options: ConnectOptions): Promise<ConnectGrant> {
+  section("approve");
+  say(`    ${dim("Skipped in a dry run: no approval request was opened.")}`);
+  say(`    ${dim("Without --dry-run, your browser asks you to approve this machine.")}`);
+  const announced = await deployment(options.backendUrl);
+  return {
+    apiKey: "",
+    namespace: "",
+    backendUrl:
+      (announced.kind === "ok" ? announced.backendUrl : undefined) ?? options.backendUrl,
+    mcpUrl: announced.kind === "ok" ? announced.mcpUrl : undefined,
+    routing: { kind: "on-approval" },
+  };
 }
 
 /**
@@ -661,15 +695,4 @@ function fail(err: unknown): number {
   say();
   say(`  ${dim("No app configuration changed.")}`);
   return 1;
-}
-
-/** A name for this machine, for the approval screen and the key's label. */
-export function defaultMachineName(): string {
-  const host = hostname().replace(/\.local$/, "");
-  if (host) return host;
-  try {
-    return `${userInfo().username}'s machine`;
-  } catch {
-    return "this machine";
-  }
 }

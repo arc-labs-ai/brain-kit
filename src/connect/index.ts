@@ -21,3 +21,5 @@ export {
 } from "./session.js";
 
 export { readEvents, type ServerEvent, SseParser } from "./sse.js";
+
+export { machineName, type MachineNameSources } from "./machine-name.js";

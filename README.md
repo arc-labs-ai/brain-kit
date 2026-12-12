@@ -108,8 +108,21 @@ A fixed approval writes the selected space to each configured app. For
 Other apps have their fixed selector cleared and connect reports the limitation.
 
 The CLI saves its machine UUID in `~/.brain/cli-config.json`. Browser sessions
-send this UUID alongside the display name shown during approval. Changing
-`--machine` changes the display name. Dry runs leave configuration files untouched.
+send this UUID alongside the display name shown during approval. The display
+name is `--machine` when given; otherwise the name you gave the computer (macOS
+`ComputerName`), else the hostname without `.local`. A hostname built from a
+MAC address (`Unknown_76:45:47:…`, what macOS reports when DHCP supplies no
+name) is never used; the fallback is `<user>'s machine`.
+
+### Dry run
+
+`connect --dry-run` opens **no** approval request. It prints the backend, the
+machine name and the clients it found, reads the deployment's public
+`GET /v1/connect/config` to learn which MCP endpoint it would point them at,
+and lists the files and plugins it would configure. No code is shown, nothing
+waits for a browser, no key is created and nothing is written, including the
+machine UUID file. With a supplied key (`--key-stdin` or `BRAIN_MCP_API_KEY`)
+the dry run still checks the key with `GET /v1/whoami`, which changes nothing.
 
 ## The code, and why you are asked for it
 
@@ -246,16 +259,16 @@ shared skills for whatever else reads them.
 | Flag | Meaning |
 |---|---|
 | `--backend <url>` | The Brain to connect to, e.g. `https://api.arc-labs.ai`. `connect` needs this or `--local` (or `BRAIN_MCP_BACKEND_URL`); there is no default |
-| `--local` | The local development stack: the same as `--backend http://localhost:8080` |
+| `--local` | The local development stack: the same as `--backend http://127.0.0.1:8080` |
 | `--mcp-url <url>` | The MCP endpoint to point clients at. Unset means "whatever the deployment that issued the key hands out", which is the answer that cannot be wrong |
 | `--client <id>` | Only this client: `claude-code`, `codex`, `cursor`, `vscode`, `claude-desktop`, `windsurf`, `zed`, `cline`, `gemini-cli`, `copilot-cli`, `warp`. Repeatable, and it configures the client whether or not it was detected |
 | `--key-stdin` | Skip the browser and use the key piped on stdin (`printf '%s' "$KEY" \| npx @brain-db/cli --key-stdin …`), or set `BRAIN_MCP_API_KEY` instead. For CI and headless machines — it asks the backend whose key it is, so a revoked one fails before anything on the machine is touched. A key is never an argument: argv lands in shell history and `ps` |
 | `--namespace <name>` | Label the install with this namespace instead of asking. For a machine that cannot reach the backend at all |
-| `--machine <name>` | What to call this machine on the approval screen |
+| `--machine <name>` | What to call this machine on the approval screen (default: the computer's name, see above) |
 | `--no-browser` | Print the URL instead of opening one |
 | `--keep-skills` | `disconnect` only: leave `~/.agents/skills` alone |
 | `--keep-key` | `disconnect` only: leave this machine's key working instead of revoking it first |
-| `--dry-run` | Say what would change, write nothing |
+| `--dry-run` | Say what would change and write nothing. `connect` opens no approval request and waits for nothing |
 
 ## The skills
 
@@ -324,7 +337,7 @@ Brain's public HTTP API directly.
 | plugin option | meaning |
 |---|---|
 | `api_key` | A **namespace** key with `space:create`. Each project gets its own space in that namespace, created on first use. A key bound to one space is refused, and the session says so |
-| `brain_url` | The one Brain the plugin talks to, e.g. `https://api.arc-labs.ai`, or `http://localhost:8080` for the local stack (`connect --local` writes that). Required, no default. The hooks call it directly, and the plugin's MCP server is brain-mcp on stdio, started by `hooks/brain/mcp-server.mjs` against the same URL, so tools and hooks cannot reach different Brains |
+| `brain_url` | The one Brain the plugin talks to, e.g. `https://api.arc-labs.ai`, or `http://127.0.0.1:8080` for the local stack (`connect --local` writes that). Required, no default. The hooks call it directly, and the plugin's MCP server is brain-mcp on stdio, started by `hooks/brain/mcp-server.mjs` against the same URL, so tools and hooks cannot reach different Brains |
 | `brain_space` | A fixed space slug the MCP launcher uses for every folder. Empty or blank keeps per-folder routing. `brain connect` writes this option. |
 | `subject` | The user id every write and recall is filed under, so extraction can build entities about you. Empty means a hash of your git `user.email` (else of the OS user). The email itself is never sent |
 

@@ -176,11 +176,18 @@ describe("browser connect app reports", () => {
     });
   });
 
-  it("does not report a dry run", async () => {
-    const { atReport } = fixture();
+  it("opens no session on a dry run and previews the announced endpoint", async () => {
+    const { atReport, fetch } = fixture();
     expect(await connect({ ...OPTIONS, dryRun: true })).toBe(0);
+    expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      "/v1/connect/config",
+    ]);
     expect(install).toHaveBeenCalledTimes(3);
-    expect(install).toHaveBeenCalledWith(expect.anything(), expect.anything(), true);
+    expect(install).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ transport: "http", url: GRANT.mcp_url }),
+      true,
+    );
     expect(atReport).not.toHaveBeenCalled();
   });
 

@@ -288,26 +288,22 @@ describe("connect machine identity", () => {
   });
 
   it.each([
-    ["a saved ID", JSON.stringify({ machine_id: SAVED_ID }), SAVED_ID],
-    ["no config", undefined, undefined],
-    ["an invalid ID", '{"machine_id":"invalid"}\n', undefined],
-  ])(
-    "keeps the home unchanged on a dry run with %s",
-    async (_label, contents, expected) => {
-      if (contents !== undefined) seed(configPath, contents);
-      options.dryRun = true;
-      const begins = fixture();
-      expect(await connect(options)).toBe(0);
-      expect(begins[0]?.request.machine_id).toMatch(UUID);
-      if (expected) expect(begins[0]?.request.machine_id).toBe(expected);
-      if (contents === undefined) {
-        expect(existsSync(dirname(configPath))).toBe(false);
-      } else {
-        expect(readFileSync(configPath, "utf8")).toBe(contents);
-      }
-      expect(existsSync(appPath)).toBe(false);
-    },
-  );
+    ["a saved ID", JSON.stringify({ machine_id: SAVED_ID })],
+    ["no config", undefined],
+    ["an invalid ID", '{"machine_id":"invalid"}\n'],
+  ])("keeps the home unchanged on a dry run with %s", async (_label, contents) => {
+    if (contents !== undefined) seed(configPath, contents);
+    options.dryRun = true;
+    const begins = fixture();
+    expect(await connect(options)).toBe(0);
+    expect(begins).toEqual([]);
+    if (contents === undefined) {
+      expect(existsSync(dirname(configPath))).toBe(false);
+    } else {
+      expect(readFileSync(configPath, "utf8")).toBe(contents);
+    }
+    expect(existsSync(appPath)).toBe(false);
+  });
 
   it("reports that denial leaves app configuration unchanged", async () => {
     const original = '{"mcpServers":{}}\n';
