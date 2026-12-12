@@ -50,12 +50,9 @@ import {
   allInstructionFiles,
   allSkillDirs,
   backupPath,
-  bearerOf,
   detect,
-  isRemote,
+  installedKey,
   knownIds,
-  ownsEntry,
-  readServer,
   removeInstructions,
   removeMarketplace,
   removeSkillArchives,
@@ -250,8 +247,10 @@ type Revocation =
   | { kind: "refused" };
 
 /**
- * Revoke every Brain key this machine's configs hold, before any of them is
- * removed. The key authenticates its own revocation.
+ * Revoke every Brain key this machine's clients hold, before any of them is
+ * removed. The key authenticates its own revocation. A client whose key cannot
+ * be read refuses the run unless another key was found or one was supplied,
+ * because removing it would leave a working key nobody can find again.
  */
 async function revokeKeys(
   options: DisconnectOptions,
@@ -264,16 +263,27 @@ async function revokeKeys(
   }
   const found = installedKeys(present);
   const keys = options.apiKey ? [options.apiKey] : found.keys;
+  if (keys.length === 0 && found.unreadable.length === 0) {
+    say();
+    item("skip", "key", `no Brain key in ${present.map((t) => t.label).join(", ")}`);
+    return { kind: "kept" };
+  }
   if (keys.length === 0) {
     say();
-    item("skip", "key", "no Brain key in these clients' configs");
-    return { kind: "kept" };
+    for (const { client, reason } of found.unreadable) {
+      item("fail", "key", `${client.label} ${reason}`);
+    }
+    problem(
+      "This machine's Brain key could not be read, so it cannot be revoked.",
+      `Pipe it in with --key-stdin (or set BRAIN_MCP_API_KEY), or revoke it in the dashboard and run again with --keep-key. ${options.dryRun ? "A real run would remove nothing." : "Nothing was removed."}`,
+    );
+    return options.dryRun ? { kind: "kept" } : { kind: "refused" };
   }
   const backendUrl = options.backendUrl ?? found.backendUrl;
   if (backendUrl === undefined) {
     problem(
       "Could not tell which Brain issued this machine's key, so it cannot be revoked.",
-      "Run again with --backend <url>, or with --keep-key to leave the key working. Nothing was removed.",
+      "Run again with --local for the local stack or --backend <url>, or with --keep-key to leave the key working. Nothing was removed.",
     );
     return { kind: "refused" };
   }
@@ -299,6 +309,15 @@ async function revokeKeys(
     }
     item("ok", "key", `${mask(key)} revoked`);
   }
+  if (!options.apiKey) {
+    for (const { client: target, reason } of found.unreadable) {
+      item(
+        "warn",
+        "key",
+        `${target.label} ${reason} — if its key is a different one, revoke it in the dashboard`,
+      );
+    }
+  }
   return { kind: "revoked" };
 }
 
@@ -318,32 +337,27 @@ function revokeRemedy(err: unknown): string {
 }
 
 /**
- * The Brain keys our server entries hold in these clients' JSON configs, and
- * the backend a local entry names. Entries we cannot show are ours are not
- * read. Claude Code keeps its key in the OS keychain and Codex in its own
- * TOML, so neither is a source here.
+ * The Brain keys these clients hold, the backend a config names, and the
+ * clients whose key exists but cannot be read from here.
  */
 function installedKeys(clients: ClientTarget[]): {
   keys: string[];
   backendUrl: string | undefined;
+  unreadable: { client: ClientTarget; reason: string }[];
 } {
   const keys = new Set<string>();
   let backendUrl: string | undefined;
+  const unreadable: { client: ClientTarget; reason: string }[] = [];
   for (const client of clients) {
-    if (client.writer.kind !== "json") continue;
-    const entry = readServer(client.writer, SERVER_NAME);
-    if (!entry || !ownsEntry(entry)) continue;
-    if (isRemote(entry)) {
-      const bearer = bearerOf(entry);
-      if (bearer) keys.add(bearer);
-      continue;
+    const location = installedKey(client);
+    if (location.kind === "unreadable") {
+      unreadable.push({ client, reason: location.reason });
+    } else if (location.kind === "found") {
+      keys.add(location.key);
+      backendUrl ??= location.backendUrl;
     }
-    const key = entry.env?.BRAIN_MCP_API_KEY;
-    if (key) keys.add(key);
-    const backend = entry.env?.BRAIN_MCP_BACKEND_URL?.trim().replace(/\/+$/, "");
-    if (backend && backendUrl === undefined) backendUrl = backend;
   }
-  return { keys: [...keys], backendUrl };
+  return { keys: [...keys], backendUrl, unreadable };
 }
 
 /** A removal's mark. */

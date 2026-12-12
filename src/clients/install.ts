@@ -55,7 +55,7 @@ export const SERVER_NAME = "brain";
  * Used as evidence of ownership when removing a remote server: see
  * {@link ownsEntry}.
  */
-const KEY_PREFIX = "brain_";
+export const KEY_PREFIX = "brain_";
 
 /** The Claude Code marketplace and plugin this installs. */
 export const MARKETPLACE = "arc-labs";
@@ -963,7 +963,7 @@ function pluginOutcome(result: RunResult): "ok" | "absent" | "failed" {
 }
 
 /** Whether the plugin still has stored option values that can be read back. */
-function storedConfigRemains(bin: string, id: string): boolean {
+export function storedConfigRemains(bin: string, id: string): boolean {
   const listed = run(bin, ["plugin", "configure", id], { timeoutMs: 30_000 });
   // A plugin it no longer knows about is not a leftover; it is a plugin it no
   // longer knows about.

@@ -258,7 +258,13 @@ skills, which live in a shared directory that has nothing to do with Brain.
 
 **It revokes this machine's key first.** The key found in the clients' configs
 (or the key from `--key-stdin` or `BRAIN_MCP_API_KEY`) revokes itself through `DELETE /v1/connect/keys/self` on the Brain
-named by `--backend`, `BRAIN_MCP_BACKEND_URL` or a local server entry. Nothing
+named by `--backend`, `--local`, `BRAIN_MCP_BACKEND_URL` or a local server entry;
+a remote entry names only the MCP endpoint, so it needs one of the first three.
+Keys are read from the JSON clients' bearer header or env, Codex's
+`http_headers`, `bearer_token` or `env`, and any environment variable a config
+names for the key. Claude Code keeps its key in the OS keychain, which
+`disconnect` cannot read: when that is the only key, it refuses until the key is
+piped in or `--keep-key` is given, rather than leave a working key behind. Nothing
 local is removed until the server has acknowledged it, so a failed revocation
 leaves everything in place and the command can simply be run again. A key that
 connect did not issue to this machine, such as one from the dashboard, is

@@ -17,6 +17,7 @@ import {
   type ConfigFile,
   SERVER_NAME,
   agentSkillsDir,
+  codexKey,
   mergeServer,
   ownsEntry,
   readServer,
@@ -367,5 +368,122 @@ describe("revoking the key before cleaning up", () => {
     expect(await disconnect(options({ fetch, keepKey: true }))).toBe(0);
     expect(fetch).not.toHaveBeenCalled();
     expect(hasServer()).toBe(false);
+  });
+});
+
+describe("finding the key in Codex's config", () => {
+  let codexHome: string;
+  let config: string;
+
+  beforeEach(() => {
+    codexHome = mkdtempSync(join(tmpdir(), "brain-disconnect-codex-"));
+    config = join(codexHome, "config.toml");
+    vi.stubEnv("CODEX_HOME", codexHome);
+    vi.stubEnv("BRAIN_CODEX_KEY", undefined);
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  const REMOTE_TOML = [
+    "[mcp_servers.brain]",
+    'url = "http://127.0.0.1:8765/mcp"',
+    "[mcp_servers.brain.http_headers]",
+    'Authorization = "Bearer brain_codex1"',
+    'X-Brain-Space = "machine"',
+    "",
+  ].join("\n");
+
+  it("reads the bearer from http_headers", () => {
+    writeFileSync(config, REMOTE_TOML);
+    expect(codexKey(config)).toEqual({
+      kind: "found",
+      key: "brain_codex1",
+      backendUrl: undefined,
+    });
+  });
+
+  it("reads the key and backend from a stdio entry's env", () => {
+    writeFileSync(
+      config,
+      [
+        "[mcp_servers.brain]",
+        'command = "npx"',
+        'args = ["-y", "@brain-db/mcp", "--stdio"]',
+        "[mcp_servers.brain.env]",
+        'BRAIN_MCP_BACKEND_URL = "http://127.0.0.1:8080/"',
+        'BRAIN_MCP_API_KEY = "brain_codex2"',
+        "",
+      ].join("\n"),
+    );
+    expect(codexKey(config)).toEqual({
+      kind: "found",
+      key: "brain_codex2",
+      backendUrl: "http://127.0.0.1:8080",
+    });
+  });
+
+  it.each([
+    ["bearer_token_env_var", 'bearer_token_env_var = "BRAIN_CODEX_KEY"'],
+    [
+      "env_http_headers",
+      '[mcp_servers.brain.env_http_headers]\nAuthorization = "BRAIN_CODEX_KEY"',
+    ],
+  ])("reads the key from the variable %s names", (_label, line) => {
+    writeFileSync(config, `[mcp_servers.brain]\nurl = "http://h/mcp"\n${line}\n`);
+    expect(codexKey(config).kind).toBe("unreadable");
+    vi.stubEnv("BRAIN_CODEX_KEY", "Bearer brain_codex3");
+    expect(codexKey(config)).toEqual({
+      kind: "found",
+      key: "brain_codex3",
+      backendUrl: undefined,
+    });
+  });
+
+  it("finds nothing without a brain entry, or with a foreign bearer", () => {
+    expect(codexKey(config)).toEqual({ kind: "none" });
+    writeFileSync(config, REMOTE_TOML.replace("brain_codex1", "someone-else"));
+    expect(codexKey(config)).toEqual({ kind: "none" });
+  });
+
+  function codexOptions(overrides: Partial<DisconnectOptions>): DisconnectOptions {
+    return {
+      clients: ["codex"],
+      keepSkills: true,
+      dryRun: false,
+      apiKey: undefined,
+      backendUrl: "https://gateway.example.test",
+      keepKey: false,
+      ...overrides,
+    };
+  }
+
+  it("revokes a Codex-only key before removing anything", async () => {
+    writeFileSync(config, REMOTE_TOML);
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(
+        { code: "fixture", detail: "fixture outage" },
+        { status: 503, headers: { "content-type": "application/problem+json" } },
+      ),
+    );
+    expect(await disconnect(codexOptions({ fetch }))).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("authorization")).toBe("Bearer brain_codex1");
+    expect(readFileSync(config, "utf8")).toBe(REMOTE_TOML);
+  });
+
+  it("refuses when the key it can see cannot be read", async () => {
+    const source =
+      '[mcp_servers.brain]\nurl = "http://h/mcp"\nbearer_token_env_var = "BRAIN_CODEX_KEY"\n';
+    writeFileSync(config, source);
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    expect(await disconnect(codexOptions({ fetch }))).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(readFileSync(config, "utf8")).toBe(source);
   });
 });

@@ -35,6 +35,7 @@ export {
   install,
   installForConnect,
   inspect,
+  KEY_PREFIX,
   MARKETPLACE,
   MARKETPLACE_SOURCE,
   type PluginSource,
@@ -49,8 +50,11 @@ export {
   removeMarketplace,
   SERVER_NAME,
   SERVER_PACKAGE,
+  storedConfigRemains,
   uninstall,
 } from "./install.js";
+
+export { codexKey, installedKey, type KeyLocation } from "./keys.js";
 
 export {
   backupPath,

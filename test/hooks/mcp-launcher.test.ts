@@ -7,16 +7,23 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 const launcher = join(__dirname, "../../clients/claude-code/hooks/brain/mcp-server.mjs");
 
+/**
+ * Fixtures live in the work tree's scratchpad, which no repo tracks. Not under
+ * the OS temp folder: the resolver treats a temp folder as no project, so a
+ * project there routes to the personal space.
+ */
+const SCRATCH = join(__dirname, "../../../.work/scratchpad/brain-kit-fix");
+
 let root: string;
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), "brain-mcp-launcher-")));
+  mkdirSync(SCRATCH, { recursive: true });
+  root = realpathSync(mkdtempSync(join(SCRATCH, "launcher-")));
   for (const dir of ["bin", "home", "project", "data", "temp"]) {
     mkdirSync(join(root, dir));
   }
