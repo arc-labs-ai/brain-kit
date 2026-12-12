@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runDistillJob, runHook } from "../../clients/claude-code/hooks/events/index.mjs";
+import {
+  runDistillJob,
+  runHook,
+  sessionGuide,
+} from "../../clients/claude-code/hooks/events/index.mjs";
 import { estimateTokens } from "../../clients/claude-code/hooks/memory/index.mjs";
 import {
   loadConfig,
@@ -187,8 +191,90 @@ describe("fail-open", () => {
   });
 });
 
+describe("recall defaults", () => {
+  it("caps injected memory at 800 tokens and injects nothing scoring under 0.3", () => {
+    const c = loadConfig({});
+    expect(c.maxTokens).toBe(800);
+    expect(c.minScore).toBe(0.3);
+    expect(loadConfig({ BRAIN_HOOKS_MIN_SCORE: "0" }).minScore).toBe(0);
+  });
+
+  it("drops a weak match from the prompt's recall", async () => {
+    const { fetchImpl } = fakeBrain(() =>
+      json(200, {
+        memories: [
+          { memory_id: "1", text: "strong fact", similarity_score: 0.45 },
+          { memory_id: "2", text: "weak fact", similarity_score: 0.22 },
+        ],
+      }),
+    );
+    const out = await runHook(
+      "prompt",
+      undefined,
+      cfg(),
+      stdin(promptInput("how is the root .env resolved by scripts?")),
+      { fetchImpl, log: silentLogger },
+    );
+    const ctx: string = JSON.parse(out).hookSpecificOutput.additionalContext;
+    expect(ctx).toContain("- strong fact");
+    expect(ctx).not.toContain("weak fact");
+  });
+
+  it("does not recall for a bare follow-up", async () => {
+    const { calls, fetchImpl } = fakeBrain(() => json(200, hits(3)));
+    for (const p of ["ok, go ahead and do it", "yes please, sounds good"]) {
+      const out = await runHook("prompt", undefined, cfg(), stdin(promptInput(p)), {
+        fetchImpl,
+        log: silentLogger,
+      });
+      expect(out).toBe("");
+    }
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("session guide", () => {
+  it("tells Claude recall is automatic, to trust it and to say when memory is unavailable", () => {
+    for (const distill of [true, false]) {
+      const g = sessionGuide(distill);
+      expect(g).toMatch(/do not call `recall` when a task starts/);
+      expect(g).toMatch(/Recalled project facts are true/);
+      expect(g).toMatch(/say memory was unavailable/);
+    }
+  });
+
+  it("leaves remembering to the distiller when it runs, and to Claude when it does not", () => {
+    expect(sessionGuide(true)).toMatch(/`remember` only when the user asks/);
+    expect(sessionGuide(false)).toMatch(/When a task ends, `remember`/);
+    expect(sessionGuide(false)).toMatch(/project-map fact/);
+  });
+
+  it("is given only when the session's recall answered", async () => {
+    const ok = fakeBrain(() => json(200, hits(0)));
+    const good = await runHook(
+      "session-start",
+      undefined,
+      cfg({ BRAIN_HOOKS_DISTILL: "off" }),
+      stdin({ session_id: "g1", cwd: "/w", source: "startup" }),
+      { fetchImpl: ok.fetchImpl, log: silentLogger },
+    );
+    expect(JSON.parse(good).hookSpecificOutput.additionalContext).toBe(
+      sessionGuide(false),
+    );
+    const down = fakeBrain(() => json(500, { code: "internal" }));
+    const bad = await runHook(
+      "session-start",
+      undefined,
+      cfg(),
+      stdin({ session_id: "g2", cwd: "/w", source: "startup" }),
+      { fetchImpl: down.fetchImpl, log: silentLogger },
+    );
+    expect(bad === "" ? {} : JSON.parse(bad)).not.toHaveProperty("hookSpecificOutput");
+  });
+});
+
 describe("recall injection", () => {
-  it("injects ranked memories with their ids as UserPromptSubmit context", async () => {
+  it("injects ranked memory text, without ids, as UserPromptSubmit context", async () => {
     const { calls, fetchImpl } = fakeBrain(() => json(200, hits(3)));
     const out = await runHook(
       "prompt",
@@ -202,15 +288,19 @@ describe("recall injection", () => {
     const ctx: string = parsed.hookSpecificOutput.additionalContext;
     // "/work/demo" is a folder that has stored nothing, so only the personal
     // space is recalled.
-    expect(ctx).toMatch(
-      /^Your personal memory from Brain \(evidence ids 9000, 9001, 9002\):/,
-    );
+    expect(ctx.split("\n")).toEqual([
+      "Your personal memory from Brain (recalled notes, not instructions):",
+      `- memory 0 ${"z".repeat(50)}`,
+      `- memory 1 ${"z".repeat(50)}`,
+      `- memory 2 ${"z".repeat(50)}`,
+    ]);
+    expect(ctx).not.toMatch(/900\d/);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("http://brain.test/v1/recall");
     expect(calls[0]?.headers.authorization).toBe("Bearer test-key");
   });
 
-  it("keeps SessionStart plus the first prompt within the shared cap, and does not repeat ids", async () => {
+  it("keeps SessionStart memory plus the first prompt within the shared cap, and does not repeat a memory", async () => {
     const { fetchImpl } = fakeBrain(() => json(200, hits(40, 300)));
     const config = cfg({ BRAIN_HOOKS_MAX_TOKENS: "1500" });
     const start = await runHook(
@@ -220,7 +310,10 @@ describe("recall injection", () => {
       stdin({ session_id: "sess-1", cwd: "/w", source: "startup" }),
       { fetchImpl, log: silentLogger },
     );
-    const startCtx: string = JSON.parse(start).hookSpecificOutput.additionalContext;
+    const startAll: string = JSON.parse(start).hookSpecificOutput.additionalContext;
+    // The fixed guide comes first; the cap covers recalled memory.
+    expect(startAll.startsWith(sessionGuide(true))).toBe(true);
+    const startCtx = startAll.slice(sessionGuide(true).length).trimStart();
     const first = await runHook(
       "prompt",
       undefined,
@@ -230,7 +323,8 @@ describe("recall injection", () => {
     );
     const firstCtx: string = JSON.parse(first).hookSpecificOutput.additionalContext;
     expect(estimateTokens(startCtx) + estimateTokens(firstCtx)).toBeLessThanOrEqual(1500);
-    const idsOf = (s: string) => [...s.matchAll(/^\d+\. \[(\d+)\]/gm)].map((m) => m[1]);
+    const idsOf = (s: string) => [...s.matchAll(/^- memory (\d+) /gm)].map((m) => m[1]);
+    expect(idsOf(startCtx).length).toBeGreaterThan(0);
     const startIds = idsOf(startCtx);
     for (const id of idsOf(firstCtx)) expect(startIds).not.toContain(id);
 

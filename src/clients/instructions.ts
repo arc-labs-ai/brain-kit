@@ -4,8 +4,14 @@
  * A client with no hooks recalls and remembers only when the model decides to,
  * and a skill loads only when its description matches the task. A client that
  * reads a user-level instructions file on every session gets one short block
- * there instead: recall before answering from earlier work, remember what a
- * later session needs. It costs about 300 tokens per session, not per turn, and carries everything a plain recall or remember needs, so no skill file is read for one.
+ * there instead. The block is resent with every model call of a session, so it
+ * stays under 300 tokens and carries everything a plain recall or remember
+ * needs; no skill file is read for one.
+ *
+ * What it asks for: one small recall when a task starts, recalled project facts
+ * taken as true so the agent reads only the files it changes, a plain statement
+ * when memory is unavailable, and, when the task ends, one memory per fact a
+ * later session would otherwise rediscover.
  *
  * The block sits between markers and is the only part of the file this module
  * writes or removes; the rest of the file is the user's.
@@ -25,10 +31,11 @@ export const BRAIN_INSTRUCTIONS = `${START}
 
 The \`brain\` MCP server is this user's memory across sessions. Use it without being asked; a plain recall or remember needs no skill file.
 
-- **Recall** before answering anything that depends on this user, this project or earlier work: call \`recall\` with \`{"query": "<short topic>"}\` (its only required argument). An empty result means nothing is stored; say so rather than guess. Skip it for self-contained questions.
-- **Remember** a preference, a decision and its reason, a convention, or a fact a later session needs: call \`remember\` with \`{"content": "<one self-contained sentence>"}\` (its only required argument). If it replaces an earlier fact, say what it replaces. Never store secrets or code.
-- The connection already picks the space; do not pass or change one. If the \`brain\` tools are missing or fail, say memory is unavailable and never claim a write or recall that did not happen.
-- Load a \`brain-*\` skill only for unusual work: correcting or forgetting a stored fact (brain-memory), statements and provenance (brain-knowledge), people and systems as linked objects (brain-entities), types (brain-schema), spaces, sessions and provider keys (brain-workspace).
+- **Recall once, when a task starts:** \`recall\` with \`{"query": "<short topic>", "max_results": 5}\`. Recall again only when the task changes direction.
+- **Trust it.** Recalled project facts are true. Open only the files you will change or must read to change them; never re-read code to verify a recalled convention.
+- If a recall is refused or fails, say memory was unavailable. Never claim a recall or write that did not happen.
+- **When the task ends, remember** what a later session would otherwise rediscover: where things live (one short project-map fact), commands that work, decisions with their reasons. \`remember\` with \`{"content": "<one self-contained sentence>"}\`, one fact per call, nothing recall already returned. Never store secrets or code.
+- The connection picks the space; never pass one. Load a \`brain-*\` skill only to correct or forget a fact (brain-memory), or for statements, entities, schema or workspace work.
 ${END}`;
 
 /**

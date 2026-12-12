@@ -11,6 +11,9 @@
  * "no longer", "not … anymore", "switched/moved/migrated from or to",
  * "changed to", "replaces", or an explicit "correction:". Each fact is sent
  * to one space, the user's personal space or the project's.
+ *
+ * A follow-up is a prompt made only of acknowledgement words — "yes", "ok",
+ * "go ahead", "sounds good", "keep going" — which carries no topic to recall.
  */
 
 import { classifyFact } from "./classify.mjs";
@@ -126,4 +129,31 @@ export function rememberIntent(prompt) {
     }
   }
   return facts;
+}
+
+/** Words that acknowledge or steer the previous turn without naming a topic. */
+const FOLLOW_UP_WORDS = new Set(
+  (
+    "yes yeah yea yep yup y ya no nope nah n ok okay k kk alright sure fine good great nice cool " +
+    "perfect excellent awesome thanks thank you thx ty please pls go ahead on do it that this " +
+    "continue proceed carry keep going next done agreed agree right correct exactly lgtm sgtm " +
+    "sounds looks ship retry again try both all approved approve and then now same"
+  ).split(" "),
+);
+const MAX_FOLLOW_UP_WORDS = 6;
+
+/**
+ * Whether `prompt` is only a short follow-up such as "yes", "ok" or "go
+ * ahead": at most six words, every one an acknowledgement.
+ * @param {string} prompt
+ */
+export function isFollowUp(prompt) {
+  const words = prompt
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  return (
+    words.length <= MAX_FOLLOW_UP_WORDS && words.every((w) => FOLLOW_UP_WORDS.has(w))
+  );
 }

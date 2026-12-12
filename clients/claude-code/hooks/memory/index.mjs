@@ -1,7 +1,8 @@
 // @ts-check
 /**
  * What is remembered and how recall is shown: remember-intent detection,
- * which space a fact belongs to, session distillation in windows, capturing
+ * which space a fact belongs to, follow-up prompts that carry no topic to
+ * recall, session distillation in windows, capturing
  * facts without duplicates, echoes or loss (per-space ledger and bounded
  * retry queue), per-session notes, and the token-capped recall block.
  */
@@ -29,7 +30,7 @@ export {
   runDistiller,
   windowEnds,
 } from "./distill.mjs";
-export { rememberIntent, saysReplaces } from "./intent.mjs";
+export { isFollowUp, rememberIntent, saysReplaces } from "./intent.mjs";
 export { MAX_LEDGER_ENTRIES, ledgerLookup, spaceFactKey } from "./ledger.mjs";
 export { MAX_QUEUED, readQueue } from "./queue.mjs";
 export { clip, estimateTokens, renderRecall } from "./render.mjs";

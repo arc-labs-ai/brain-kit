@@ -76,14 +76,24 @@ describe("the standing Brain instruction", () => {
 
   it("sends only unusual work to the skills", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(/needs no skill file/);
-    for (const skill of [
-      "brain-memory",
-      "brain-knowledge",
-      "brain-entities",
-      "brain-schema",
-      "brain-workspace",
-    ]) {
-      expect(BRAIN_INSTRUCTIONS).toContain(skill);
-    }
+    expect(BRAIN_INSTRUCTIONS).toMatch(/correct or forget a fact \(brain-memory\)/);
+  });
+
+  it("recalls once and small, trusts what it recalls, and saves what a later session needs", () => {
+    expect(BRAIN_INSTRUCTIONS).toMatch(/Recall once, when a task starts/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/"max_results": 5/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/only when the task changes direction/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/Recalled project facts are true/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/Open only the files you will change/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/say memory was unavailable/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/project-map fact/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /one fact per call, nothing recall already returned/,
+    );
+  });
+
+  it("stays small, since it is resent with every model call", () => {
+    // About 300 tokens at four characters per token.
+    expect(BRAIN_INSTRUCTIONS.length).toBeLessThanOrEqual(1250);
   });
 });

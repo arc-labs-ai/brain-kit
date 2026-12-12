@@ -322,7 +322,8 @@ describe("headers", () => {
     }
     const parsed = JSON.parse(out);
     const ctx: string = parsed.hookSpecificOutput.additionalContext;
-    expect(ctx.indexOf("[p0]")).toBeLessThan(ctx.indexOf("[m0]"));
+    expect(ctx.indexOf("- p memory 0")).toBeGreaterThan(-1);
+    expect(ctx.indexOf("- p memory 0")).toBeLessThan(ctx.indexOf("- m memory 0"));
     expect(ctx).toContain("Your personal memory from Brain");
     expect(parsed.systemMessage).toContain("/brain-pin");
   });
@@ -345,7 +346,7 @@ describe("headers", () => {
     expect(JSON.parse(await run("o1")).systemMessage).toContain(
       '"space":"github.com_acme_offer"',
     );
-    expect(await run("o2")).toBe("");
+    expect(JSON.parse(await run("o2"))).not.toHaveProperty("systemMessage");
   });
 
   it("recalls only the personal space outside a project, and nothing for an unclaimed folder's project", async () => {

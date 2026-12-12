@@ -4,7 +4,8 @@
  * (redacted, never code) into its one space, recall against the prompt from
  * the project and personal spaces, and inject the top matches that are not
  * already in context, project facts first, within the token cap left after
- * any SessionStart block.
+ * any SessionStart block. A slash command, a prompt under twelve characters
+ * and a bare follow-up ("yes", "go ahead") recall nothing.
  *
  * Capture and recall run concurrently under one deadline. A save that fails
  * or is cut off by the deadline is queued for the next checkpoint, and
@@ -15,6 +16,7 @@ import {
   captureFacts,
   clip,
   estimateTokens,
+  isFollowUp,
   loadNotes,
   noteRecalled,
   rememberIntent,
@@ -61,7 +63,9 @@ export async function onPrompt(input, deps) {
         });
 
   const wantsRecall =
-    prompt.trim().length >= MIN_RECALL_PROMPT_CHARS && !prompt.trim().startsWith("/");
+    prompt.trim().length >= MIN_RECALL_PROMPT_CHARS &&
+    !prompt.trim().startsWith("/") &&
+    !isFollowUp(prompt);
   const recall = wantsRecall
     ? recallSpaces(brain, redact(clip(prompt, MAX_QUERY_CHARS)), 10, deps.log)
     : Promise.resolve({ project: [], personal: [] });

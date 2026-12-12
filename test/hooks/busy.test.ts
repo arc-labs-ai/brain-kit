@@ -194,7 +194,7 @@ describe("a busy Brain", () => {
     const brain = brainClient(abortable, 1500, log);
     const got = await recallSpaces(brain, "where are invoices stored?", 10, log);
 
-    expect(got).toEqual({ project: [], personal: [] });
+    expect(got).toEqual({ project: [], personal: [], failed: false });
     expect(calls).toHaveLength(4);
     expect(lines.filter((l) => l.level === "error").map((l) => l.msg)).toEqual([
       "brain busy; skipped for this hook run",

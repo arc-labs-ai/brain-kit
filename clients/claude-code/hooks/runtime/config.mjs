@@ -30,6 +30,20 @@ import { join } from "node:path";
  * @property {number} minScore        recall hits scoring below this are not injected
  */
 
+/**
+ * Recalled memory injected per prompt, both recall hooks together, in
+ * estimated tokens. The block is resent with every later model call of the
+ * session, so it stays small.
+ */
+export const DEFAULT_MAX_TOKENS = 800;
+
+/**
+ * The lowest `similarity_score` a recalled memory needs to be injected. A
+ * memory that answers the prompt scores about 0.38 to 0.60; one that shares
+ * only the project's vocabulary scores below 0.27.
+ */
+export const DEFAULT_MIN_SCORE = 0.3;
+
 /** @param {string | undefined} v */
 function off(v) {
   return v !== undefined && /^(off|0|false|no|disabled?)$/i.test(v.trim());
@@ -74,11 +88,11 @@ export function loadConfig(env = process.env) {
       nonEmpty(env.CLAUDE_PLUGIN_DATA) ??
       join(homedir(), ".claude", "plugins", "data", "brain-hooks"),
     debug: on(env.BRAIN_HOOKS_DEBUG),
-    maxTokens: num(env.BRAIN_HOOKS_MAX_TOKENS, 1500, 100, 8000),
+    maxTokens: num(env.BRAIN_HOOKS_MAX_TOKENS, DEFAULT_MAX_TOKENS, 100, 8000),
     timeoutMs: num(env.BRAIN_HOOKS_TIMEOUT_MS, 2000, 200, 10000),
     distill: !off(env.BRAIN_HOOKS_DISTILL),
     claudeBin: nonEmpty(env.BRAIN_HOOKS_CLAUDE_BIN) ?? "claude",
     distillModel: nonEmpty(env.BRAIN_HOOKS_DISTILL_MODEL) ?? "haiku",
-    minScore: num(env.BRAIN_HOOKS_MIN_SCORE, 0, -1e9, 1e9),
+    minScore: num(env.BRAIN_HOOKS_MIN_SCORE, DEFAULT_MIN_SCORE, -1e9, 1e9),
   };
 }

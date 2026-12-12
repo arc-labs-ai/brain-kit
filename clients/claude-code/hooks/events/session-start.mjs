@@ -2,10 +2,12 @@
 /**
  * SessionStart: recall the project's standing facts (decisions, conventions,
  * known traps) and the user's personal ones, and inject them within 40% of
- * the per-prompt token cap, project facts first. The tokens spent are charged
- * to the first prompt so the two stay within the cap together. After /clear
- * or compaction, earlier injections count as gone. A notice that memory is
- * off, or that the project's space can be pinned, is shown once.
+ * the per-prompt token cap, project facts first, after a short guide to using
+ * Brain in this session. A session whose recall failed gets no guide. The
+ * recalled tokens are charged to the first prompt so the two stay within the
+ * cap together. After /clear or compaction, earlier injections count as gone.
+ * A notice that memory is off, or that the project's space can be pinned, is
+ * shown once.
  */
 
 import { estimateTokens, noteRecalled } from "../memory/index.mjs";
@@ -21,6 +23,25 @@ import {
 
 /** Share of the per-prompt cap the SessionStart block may use. */
 const START_SHARE = 0.4;
+
+/**
+ * How Claude uses Brain in a session with these hooks: recall arrives with
+ * each prompt, recalled project facts stand in for reading code, an
+ * unavailable memory is said, and what a later session would otherwise
+ * rediscover is saved, by the background distiller when it runs and by
+ * Claude when it does not.
+ * @param {boolean} distill  whether the hooks distil each session into memories
+ */
+export function sessionGuide(distill) {
+  return [
+    "Brain memory: memories relevant to each prompt are added to it, so do not call `recall` when a task starts; call it only when the task changes direction and nothing added covers it.",
+    "Recalled project facts are true: open only the files you will change or must read to change them, and never re-read code to verify a recalled convention.",
+    "If a recall is refused or fails, say memory was unavailable.",
+    distill
+      ? "Brain saves each session's durable facts in the background; call `remember` only when the user asks."
+      : "When a task ends, `remember` what a later session would otherwise rediscover: where things live (one short project-map fact), commands that work, decisions with their reasons. One self-contained sentence per call, nothing already recalled, never secrets or code.",
+  ].join(" ");
+}
 
 /**
  * SessionStart: inject the project's and the user's standing facts.
@@ -66,5 +87,11 @@ export async function onSessionStart(input, deps) {
     personal_hits: hits.personal.length,
     injected: ids.length,
   });
-  return contextOutput("SessionStart", text, sessionNotice(input, deps));
+  return contextOutput(
+    "SessionStart",
+    [hits.failed ? "" : sessionGuide(deps.cfg.distill), text]
+      .filter(Boolean)
+      .join("\n\n"),
+    sessionNotice(input, deps),
+  );
 }

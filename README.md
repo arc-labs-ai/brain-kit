@@ -369,12 +369,24 @@ bound to one. The skills tell the agent:
 
 Only Claude Code has hooks. Everywhere else the agent uses Brain when the model
 decides to, and a skill loads only when its description matches the task. So
-connect also writes one short block, about 300 tokens read once per session,
-into the user-level instructions file of each configured client that reads one.
-It says when to recall and when to remember, the one required argument of each,
-that the connection picks the space and that a failure is reported rather than
-pretended, and that the skills are for unusual work only — so a plain recall or
-remember needs no skill file.
+connect also writes one short block, under 300 tokens, into the user-level
+instructions file of each configured client that reads one. The block is
+resent with every model call of a session, which is why it stays that small.
+It asks the agent to:
+
+- recall once when a task starts, with at most 5 results, and again only when
+  the task changes direction;
+- take recalled project facts as true, open only the files it will change or
+  must read to change them, and not re-read code to verify a recalled
+  convention;
+- say memory was unavailable when a recall is refused or fails;
+- when the task ends, remember what a later session would otherwise
+  rediscover: where things live (one short project-map fact), commands that
+  work, and decisions with their reasons, one fact per memory and nothing
+  recall already returned.
+
+It also says the connection picks the space and that the skills are for
+unusual work only, so a plain recall or remember needs no skill file.
 
 | Client | File | |
 |---|---|---|
@@ -434,11 +446,21 @@ one space.
 | `UserPromptSubmit` | captures what the prompt asks to remember into its space, while recalling against the prompt from both spaces, and injects the top matches |
 | `Stop`, `PreCompact`, `SessionEnd` | queue a detached distiller that reads the new part of the transcript and stores its durable facts, each in the project or the personal space |
 
+`SessionStart` first gives Claude a guide of about 110 tokens, the plugin's
+counterpart of the block above. It says recall arrives with each prompt, so
+Claude calls `recall` only when a task changes direction, that recalled project
+facts are true and stand in for reading code, and that an unavailable memory is
+said. With distillation on, the distiller saves what a later session would
+otherwise rediscover; with `BRAIN_HOOKS_DISTILL=off` the guide asks Claude to
+`remember` it at the end of a task. A session whose recall failed gets no guide.
+
 The injected blocks are `Standing memory from Brain …` or `Relevant memory from
-Brain …` for the project and `Your personal memory from Brain …`, each with
-the memories' ids. `SessionStart` and the first prompt share one cap of about
-1,500 tokens, estimated at four characters per token. Ids already in context
-are not injected again.
+Brain …` for the project and `Your personal memory from Brain …`, each a list
+of memory text with no ids, scores or dates. `SessionStart` and the first
+prompt share one cap of 800 tokens, estimated at four characters per token. A
+memory scoring under 0.3 is not injected, and one already in context is not
+injected again. A slash command, a prompt under 12 characters and a bare
+follow-up such as "yes", "ok" or "go ahead" recall nothing.
 
 What the hooks guarantee:
 
@@ -470,9 +492,9 @@ What the hooks guarantee:
 | `BRAIN_HOOKS=off` | turns every hook off |
 | `BRAIN_HOOKS_DEBUG=1` | writes each step to `hooks.log` |
 | `BRAIN_HOOKS_DISTILL=off` | keeps recall and explicit remembering, but turns off session distillation |
-| `BRAIN_HOOKS_MAX_TOKENS` | the injection cap (default `1500`) |
+| `BRAIN_HOOKS_MAX_TOKENS` | the injection cap (default `800`) |
 | `BRAIN_HOOKS_TIMEOUT_MS` | the HTTP deadline (default `2000`) |
-| `BRAIN_HOOKS_MIN_SCORE` | the lowest recall score that is injected (default: no floor) |
+| `BRAIN_HOOKS_MIN_SCORE` | the lowest recall `similarity_score` that is injected (default `0.3`) |
 | `BRAIN_HOOKS_DISTILL_MODEL` | the distiller's model (default `haiku`) |
 | `BRAIN_API_KEY`, `BRAIN_URL`, `BRAIN_SUBJECT` | used when the plugin options are not set |
 | `BRAIN_MCP_PACKAGE` | the brain-mcp package (or local checkout) the plugin's MCP server runs; default `@brain-db/mcp@^0.4.3` |
