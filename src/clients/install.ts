@@ -290,6 +290,11 @@ function viaPlugin(target: ClientTarget, bin: string, spec: ServerSpec): Outcome
     };
   }
 
+  const refreshed = refreshPlugin(bin, id);
+  if (refreshed.kind === "failed") {
+    return { client: target, status: "failed", detail: refreshed.detail };
+  }
+
   if (!supportsPluginSpace(bin, id)) {
     return {
       client: target,
@@ -305,6 +310,7 @@ function viaPlugin(target: ClientTarget, bin: string, spec: ServerSpec): Outcome
   }
 
   const notes = [stored.detail];
+  if (refreshed.kind === "updated") notes.push(refreshed.detail);
   if (shadow === "removed") {
     notes.push("removed the old server that was shadowing it");
   }
@@ -313,6 +319,53 @@ function viaPlugin(target: ClientTarget, bin: string, spec: ServerSpec): Outcome
     status: "configured",
     detail: `plugin ${PLUGIN} installed — ${notes.join("; ")}`,
   };
+}
+
+type Refresh =
+  | { kind: "current" }
+  | { kind: "updated"; detail: string }
+  | { kind: "failed"; detail: string };
+
+/**
+ * Bring an installed plugin to the marketplace's current version.
+ *
+ * `plugin install` leaves an installed plugin at the version it has, so the
+ * skills and hooks it carries stay at that version until `plugin update`
+ * runs. The marketplace is refreshed first, because a GitHub marketplace is a
+ * clone and offers only the version it last fetched. A directory marketplace
+ * refreshes from the folder. The plugin's version is the package version
+ * (release-please writes both), so every release is an update here.
+ */
+function refreshPlugin(bin: string, id: string): Refresh {
+  const fetched = run(bin, ["plugin", "marketplace", "update", MARKETPLACE], {
+    timeoutMs: 120_000,
+  });
+  if (fetched.code !== 0) {
+    return {
+      kind: "failed",
+      detail: fetched.timedOut
+        ? `refreshing the ${MARKETPLACE} marketplace timed out — check your network, then run connect again`
+        : `could not refresh the ${MARKETPLACE} marketplace: ${reasonFrom(fetched)}`,
+    };
+  }
+  const updated = run(bin, ["plugin", "update", id, "--json"], { timeoutMs: 120_000 });
+  const answer = jsonFrom(updated);
+  const outcome = isRecord(answer) ? answer.updateOutcome : undefined;
+  if (updated.code !== 0) {
+    return {
+      kind: "failed",
+      detail: `could not update the installed Brain plugin: ${reasonFrom(updated)}`,
+    };
+  }
+  if (outcome === "updated" && isRecord(answer)) {
+    const from = typeof answer.oldVersion === "string" ? answer.oldVersion : "?";
+    const to = typeof answer.newVersion === "string" ? answer.newVersion : "?";
+    return {
+      kind: "updated",
+      detail: `updated from ${from} to ${to}; restart Claude Code to load it`,
+    };
+  }
+  return { kind: "current" };
 }
 
 /**
@@ -364,19 +417,32 @@ function storePluginConfig(
     : { status: "failed", detail: failureDetail };
 }
 
-function supportsPluginSpace(bin: string, id: string): boolean {
+/**
+ * The folder Claude Code loads the user-scoped Brain plugin from: the
+ * marketplace folder for a directory marketplace (it loads in place), else the
+ * versioned cache copy. Undefined when the plugin is not installed or the CLI
+ * cannot say.
+ */
+export function activePluginFolder(
+  bin = "claude",
+  id = `${PLUGIN}@${MARKETPLACE}`,
+): string | undefined {
   const listed = run(bin, ["plugin", "list", "--json"], { timeoutMs: 30_000 });
-  if (listed.code !== 0) return false;
+  if (listed.code !== 0) return undefined;
   const plugins = jsonFrom(listed);
-  if (!Array.isArray(plugins)) return false;
+  if (!Array.isArray(plugins)) return undefined;
   const plugin = plugins.find(
     (entry): entry is Readonly<Record<string, unknown>> =>
       isRecord(entry) && entry.id === id && entry.scope === "user",
   );
-  if (!plugin) return false;
-  const folder = [plugin.readFromFolder, plugin.installPath].find(
+  if (!plugin) return undefined;
+  return [plugin.readFromFolder, plugin.installPath].find(
     (path): path is string => typeof path === "string" && path.trim().length > 0,
   );
+}
+
+function supportsPluginSpace(bin: string, id: string): boolean {
+  const folder = activePluginFolder(bin, id);
   if (!folder) return false;
 
   try {

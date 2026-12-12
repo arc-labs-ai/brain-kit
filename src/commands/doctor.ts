@@ -28,6 +28,7 @@
 import { spawn } from "node:child_process";
 import {
   SERVER_NAME,
+  activePluginFolder,
   allSkillDirs,
   bearerOf,
   detect,
@@ -36,6 +37,7 @@ import {
   installedSkills,
   isRemote,
   readServer,
+  targetById,
   targets,
 } from "../clients/index.js";
 import { serverPackageSpec } from "../clients/install.js";
@@ -92,7 +94,11 @@ export async function doctor(options: DoctorOptions): Promise<number> {
   // harness reads, and one combined count would call that healthy.
   section("skills");
   const dirs = allSkillDirs();
-  const drift = skillDrift({ portable: dirs });
+  const claudeCode = targetById("claude-code");
+  const drift = skillDrift({
+    portable: dirs,
+    plugin: claudeCode && detect(claudeCode) ? activePluginFolder() : undefined,
+  });
   let anySkills = false;
   for (const dir of dirs) {
     const readers = targets().filter(

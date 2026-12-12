@@ -63,6 +63,16 @@ if (args[0] === "--version") {
   console.log("{}");
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace list") {
   console.log(JSON.stringify([{ name: "arc-labs", repo: "arc-labs-ai/brain-kit" }]));
+} else if (args.slice(0, 3).join(" ") === "plugin marketplace update") {
+  log({ refreshed: args[3] });
+} else if (command === "plugin update" && args[2] === ${JSON.stringify(ID)}) {
+  const update = process.env.FIXTURE_CLAUDE_UPDATE || "up_to_date";
+  if (update === "fails") {
+    console.error("update refused");
+    process.exitCode = 1;
+  } else {
+    console.log(JSON.stringify({ command: "update", outcome: "ok", updateOutcome: update, oldVersion: "0.1.0", newVersion: "0.2.0" }));
+  }
 } else if (command === "plugin list") {
   const listing = JSON.parse(fs.readFileSync(${JSON.stringify(join(home, "listing.json"))}, "utf8"));
   console.log(JSON.stringify(listing.records));
@@ -94,6 +104,7 @@ if (args[0] === "--version") {
       { mode: 0o700 },
     );
     vi.stubEnv("FIXTURE_CLAUDE_CONFIGURE", "");
+    vi.stubEnv("FIXTURE_CLAUDE_UPDATE", "");
   });
 
   afterEach(() => {
@@ -152,6 +163,32 @@ if (args[0] === "--version") {
       ]);
     },
   );
+
+  it("refreshes the marketplace and updates an installed plugin to its version", () => {
+    listing([userPlugin()]);
+    vi.stubEnv("FIXTURE_CLAUDE_UPDATE", "updated");
+    const outcome = install(claudeCode(), { ...http, space: SPACE }, false);
+
+    expect(outcome.status).toBe("configured");
+    expect(outcome.detail).toContain("updated from 0.1.0 to 0.2.0");
+    const calls = invocations().flatMap(({ args }) => (args ? [args.join(" ")] : []));
+    const order = ["plugin install", "plugin marketplace update", "plugin update"].map(
+      (prefix) => calls.findIndex((call) => call.startsWith(prefix)),
+    );
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(invocations()).toContainEqual({ refreshed: "arc-labs" });
+  });
+
+  it("refuses to configure a plugin it could not update", () => {
+    listing([userPlugin()]);
+    vi.stubEnv("FIXTURE_CLAUDE_UPDATE", "fails");
+    const outcome = install(claudeCode(), { ...http, space: SPACE }, false);
+
+    expect(outcome.status).toBe("failed");
+    expect(outcome.detail).toContain("could not update the installed Brain plugin");
+    expect(invocations().some(({ values, config }) => values || config)).toBe(false);
+  });
 
   it.each([SPACE, undefined])("writes the stdio space option for %s", (space) => {
     listing([userPlugin()]);
@@ -319,7 +356,7 @@ if (args[0] === "--version") {
     const calls = invocations().flatMap(({ args }) => (args ? [args.join(" ")] : []));
     expect(calls).toContain("plugin list --json");
     expect(calls.some((call) => call.startsWith("plugin configure"))).toBe(false);
-    expect(calls).not.toContain("plugin marketplace update");
+    expect(calls).toContain("plugin marketplace update");
     expect(
       JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")),
     ).toMatchObject({

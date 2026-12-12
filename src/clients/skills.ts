@@ -37,10 +37,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MARKETPLACE, PLUGIN } from "./install.js";
 
 /**
  * Where this package's own skills live on disk.
@@ -63,7 +61,8 @@ type SkillDriftPaths = {
   bundled?: string;
   /** The delivered skills directories to compare against the shipped copy. */
   portable: string[];
-  pluginCache?: string;
+  /** The folder Claude Code loads the plugin from; undefined when none is installed. */
+  plugin: string | undefined;
 };
 
 /**
@@ -74,9 +73,6 @@ type SkillDriftPaths = {
  */
 export function skillDrift(paths: SkillDriftPaths): SkillDrift[] {
   const reference = paths.bundled ?? bundledSkillsDir();
-  const pluginCache =
-    paths.pluginCache ??
-    join(homedir(), ".claude", "plugins", "cache", MARKETPLACE, PLUGIN);
   let names: string[];
   try {
     names = readdirSync(reference);
@@ -93,7 +89,7 @@ export function skillDrift(paths: SkillDriftPaths): SkillDrift[] {
     if (!referenceBytes) continue;
     const copies = [
       ...paths.portable.map((dir) => join(dir, name, "SKILL.md")),
-      ...pluginSkillPaths(pluginCache, name),
+      ...(paths.plugin ? [join(paths.plugin, "skills", name, "SKILL.md")] : []),
     ];
     const differing = copies.filter((path) => {
       const bytes = readBytes(path);
@@ -224,17 +220,6 @@ function isSkill(path: string): boolean {
     return statSync(path).isDirectory() && existsSync(join(path, "SKILL.md"));
   } catch {
     return false;
-  }
-}
-
-function pluginSkillPaths(cache: string, name: string): string[] {
-  try {
-    return readdirSync(cache, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => join(cache, entry.name, "skills", name, "SKILL.md"))
-      .filter((path) => existsSync(path));
-  } catch {
-    return [];
   }
 }
 

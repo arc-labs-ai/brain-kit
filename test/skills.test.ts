@@ -201,26 +201,23 @@ describe("skill drift", () => {
     try {
       const bundled = join(root, "bundled");
       const portable = join(root, "portable");
-      const pluginCache = join(root, "plugin-cache");
+      const plugin = join(root, "plugin");
       writeSkill(join(bundled, "same", "SKILL.md"), "same");
       writeSkill(join(bundled, "different", "SKILL.md"), "reference");
       writeSkill(join(portable, "same", "SKILL.md"), "same");
       writeSkill(join(portable, "different", "SKILL.md"), "portable copy");
-      writeSkill(join(pluginCache, "0.1.1", "skills", "same", "SKILL.md"), "same");
-      writeSkill(
-        join(pluginCache, "0.1.1", "skills", "different", "SKILL.md"),
-        "plugin copy",
-      );
+      writeSkill(join(plugin, "skills", "same", "SKILL.md"), "same");
+      writeSkill(join(plugin, "skills", "different", "SKILL.md"), "plugin copy");
 
-      const drift = skillDrift({ bundled, portable: [portable], pluginCache });
+      const drift = skillDrift({ bundled, portable: [portable], plugin });
       expect(drift.map(({ name }) => name)).toEqual(["different"]);
       expect(drift[0]?.locations).toEqual([
         join(bundled, "different", "SKILL.md"),
         join(portable, "different", "SKILL.md"),
-        join(pluginCache, "0.1.1", "skills", "different", "SKILL.md"),
+        join(plugin, "skills", "different", "SKILL.md"),
       ]);
       expect(
-        skillDrift({ bundled, portable: [portable], pluginCache: join(root, "absent") }),
+        skillDrift({ bundled, portable: [portable], plugin: join(root, "absent") }),
       ).toEqual([
         {
           name: "different",
@@ -266,7 +263,7 @@ describe("installing into more than one directory", () => {
     const [a, b] = dirs();
     if (!a || !b) throw new Error("unreachable");
     installSkills(false, [a, b]);
-    const drift = skillDrift({ portable: [a, b], pluginCache: join(a, "absent") });
+    const drift = skillDrift({ portable: [a, b], plugin: undefined });
     expect(drift).toEqual([]);
     for (const name of installedSkills(a)) {
       expect(readFileSync(join(a, name, "SKILL.md"), "utf8")).toBe(
@@ -283,7 +280,7 @@ describe("installing into more than one directory", () => {
     if (!name) throw new Error("nothing installed");
     writeFileSync(join(b, name, "SKILL.md"), "a different instruction", "utf8");
 
-    const drift = skillDrift({ portable: [a, b], pluginCache: join(a, "absent") });
+    const drift = skillDrift({ portable: [a, b], plugin: undefined });
     expect(drift.map((d) => d.name)).toEqual([name]);
     expect(drift[0]?.locations).toContain(join(b, name, "SKILL.md"));
   });

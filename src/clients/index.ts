@@ -29,6 +29,7 @@ export {
 } from "./targets.js";
 
 export {
+  activePluginFolder,
   detect,
   install,
   installForConnect,

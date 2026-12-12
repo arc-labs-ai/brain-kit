@@ -465,6 +465,16 @@ same `skills/`, never another copy of the skills.
 | Copilot CLI | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` moves it) | `~/.copilot/skills` | the `brain` entry, if its bearer is a Brain key |
 | Warp | `~/.warp/.mcp.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
 
+**Every connect brings the plugin up to date.** `claude plugin install` leaves
+an installed plugin at the version it has, so connect then runs
+`claude plugin marketplace update arc-labs` (a GitHub marketplace is a clone
+that offers only what it last fetched) and `claude plugin update brain@arc-labs`.
+The plugin's version is the package version — release-please writes both, and
+`test/plugin-version.test.ts` fails when they differ — so each release reaches an
+existing install as an update. Restart Claude Code to load it. `doctor` compares
+the skills of the copy Claude Code actually loads (the marketplace folder for a
+directory marketplace, else the installed cache version) with the shipped ones.
+
 Claude Code is the asymmetric one, and deliberately: a user-scoped MCP server
 shadows a plugin's server of the same name, so writing one beside the plugin
 would break the thing we just installed. If an older install left such a
