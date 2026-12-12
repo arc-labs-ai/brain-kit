@@ -69,6 +69,21 @@ describe("the standing Brain instruction", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(/without being asked/);
     expect(BRAIN_INSTRUCTIONS).toMatch(/`recall`/);
     expect(BRAIN_INSTRUCTIONS).toMatch(/`remember`/);
-    expect(BRAIN_INSTRUCTIONS.length).toBeLessThan(900);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/\{"query": /);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/\{"content": /);
+    expect(BRAIN_INSTRUCTIONS.length).toBeLessThan(1500);
+  });
+
+  it("sends only unusual work to the skills", () => {
+    expect(BRAIN_INSTRUCTIONS).toMatch(/needs no skill file/);
+    for (const skill of [
+      "brain-memory",
+      "brain-knowledge",
+      "brain-entities",
+      "brain-schema",
+      "brain-workspace",
+    ]) {
+      expect(BRAIN_INSTRUCTIONS).toContain(skill);
+    }
   });
 });

@@ -94,12 +94,19 @@ describe("every shipped skill", () => {
         expect(description.length).toBeLessThanOrEqual(1024);
       });
 
-      /** Progressive disclosure: the body is paid on every activation. */
-      it("keeps its body under the recommended length", () => {
-        const lines = readFileSync(join(SKILLS_DIR, dir, "SKILL.md"), "utf8").split(
-          "\n",
-        ).length;
-        expect(lines).toBeLessThan(500);
+      /**
+       * Progressive disclosure: the body is paid on every activation, so it
+       * carries the common path and links the rest from `references/`.
+       */
+      it("keeps its body short", () => {
+        const body = readFileSync(join(SKILLS_DIR, dir, "SKILL.md"), "utf8");
+        expect(body.length).toBeLessThan(1600);
+      });
+
+      /** A plain remember or recall must not pull a skill into a session. */
+      it("describes only work beyond a plain remember or recall", () => {
+        expect(frontmatter(dir).description ?? "").toMatch(/plain remember or recall/);
+        expect((frontmatter(dir).description ?? "").length).toBeLessThanOrEqual(300);
       });
 
       it("has no reference link that points nowhere", () => {

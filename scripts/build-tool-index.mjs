@@ -111,7 +111,7 @@ const SPACE_NOTES = {
 const REFUSAL = "Refused on a created space";
 
 /** Files carrying `<!--tools:KEY-->N<!--/tools-->` counts. */
-const COUNTED = ["README.md", "skills/brain-memory/SKILL.md"];
+const COUNTED = ["README.md", "skills/brain-memory/references/guide.md"];
 
 const INDEX = "skills/brain-memory/references/tool-index.md";
 const TOOLS_TS = "src/clients/brain-tools.ts";

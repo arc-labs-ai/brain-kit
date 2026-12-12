@@ -5,7 +5,7 @@
  * and a skill loads only when its description matches the task. A client that
  * reads a user-level instructions file on every session gets one short block
  * there instead: recall before answering from earlier work, remember what a
- * later session needs. It costs about 120 tokens per session, not per turn.
+ * later session needs. It costs about 300 tokens per session, not per turn, and carries everything a plain recall or remember needs, so no skill file is read for one.
  *
  * The block sits between markers and is the only part of the file this module
  * writes or removes; the rest of the file is the user's.
@@ -23,11 +23,12 @@ const END = "<!-- brain:end -->";
 export const BRAIN_INSTRUCTIONS = `${START}
 ## Brain memory
 
-The \`brain\` MCP server is this user's long-term memory across sessions. Use it without being asked:
+The \`brain\` MCP server is this user's memory across sessions. Use it without being asked; a plain recall or remember needs no skill file.
 
-- Before answering anything that depends on this user, this project or earlier work, call \`recall\` with a short query naming the topic. Skip it for self-contained questions.
-- When the user states a preference, a decision and its reason, a convention or a fact a later session would need, call \`remember\` with one self-contained sentence. Never store secrets or code.
-- When the user corrects something Brain returned, trust the user and \`remember\` the correction.
+- **Recall** before answering anything that depends on this user, this project or earlier work: call \`recall\` with \`{"query": "<short topic>"}\` (its only required argument). An empty result means nothing is stored; say so rather than guess. Skip it for self-contained questions.
+- **Remember** a preference, a decision and its reason, a convention, or a fact a later session needs: call \`remember\` with \`{"content": "<one self-contained sentence>"}\` (its only required argument). If it replaces an earlier fact, say what it replaces. Never store secrets or code.
+- The connection already picks the space; do not pass or change one. If the \`brain\` tools are missing or fail, say memory is unavailable and never claim a write or recall that did not happen.
+- Load a \`brain-*\` skill only for unusual work: correcting or forgetting a stored fact (brain-memory), statements and provenance (brain-knowledge), people and systems as linked objects (brain-entities), types (brain-schema), spaces, sessions and provider keys (brain-workspace).
 ${END}`;
 
 /**

@@ -309,17 +309,20 @@ So the skills are the other half of the product, and they are organised by the
 
 | skill | the work | tools |
 |---|---|---|
-| `brain-memory` | the core loop — store, recall, correct a fact, and what is refused on a space. The entry point, and it carries a map of everything else | <!--tools:brain-memory-->9<!--/tools--> |
+| `brain-memory` | beyond a plain remember or recall — correcting or forgetting a fact, reading an empty, partial or conflicting recall, and what is refused on a space; its guide maps everything else | <!--tools:brain-memory-->9<!--/tools--> |
 | `brain-entities` | people, services, repositories as typed objects with relationships. "Who is X", "how are X and Y connected", avoiding duplicates | <!--tools:brain-entities-->15<!--/tools--> |
 | `brain-knowledge` | a claim is wrong, outdated or disputed. Provenance and corrections | <!--tools:brain-knowledge-->11<!--/tools--> |
 | `brain-schema` | declaring the types a workspace uses, and what reads new writes | <!--tools:brain-schema-->7<!--/tools--> |
 | `brain-workspace` | which space this is, why a recall came back empty, provider keys, sessions, what a query did | <!--tools:brain-workspace-->16<!--/tools--> |
 
-Only the name and description of each are loaded at startup — about **985
-tokens**, the price of the agent knowing the whole surface exists. A skill's
-body is paid only when that work comes up, and
-`skills/brain-memory/references/tool-index.md` — a one-line entry for every tool —
-only when the agent needs to know whether a capability exists at all.
+A plain remember or recall reads no skill: the instruction block (below) and
+the tool descriptions carry it. Each description is narrowed to the unusual
+work its skill covers, so only the names and descriptions load at startup —
+about **290 tokens** for all five. A `SKILL.md` is a short common path of
+under 1,600 characters; the detail sits in its `references/guide.md`, read only
+when that work comes up, and `skills/brain-memory/references/tool-index.md` — a
+one-line entry for every tool — only when the agent needs to know whether a
+capability exists at all.
 
 That index, the tool counts in this README and the skills, and
 `src/clients/brain-tools.ts` (each tool's annotations, for Codex approval) are
@@ -360,10 +363,12 @@ bound to one. The skills tell the agent:
 
 Only Claude Code has hooks. Everywhere else the agent uses Brain when the model
 decides to, and a skill loads only when its description matches the task. So
-connect also writes one short block, about 120 tokens read once per session,
-into the user-level instructions file of each configured client that reads one:
-recall before answering from earlier work, remember what a later session needs,
-store a correction when the user gives one.
+connect also writes one short block, about 300 tokens read once per session,
+into the user-level instructions file of each configured client that reads one.
+It says when to recall and when to remember, the one required argument of each,
+that the connection picks the space and that a failure is reported rather than
+pretended, and that the skills are for unusual work only — so a plain recall or
+remember needs no skill file.
 
 | Client | File | |
 |---|---|---|
