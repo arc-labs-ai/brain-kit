@@ -21,7 +21,8 @@ named.
 On a space a chain grows only where the server reports supersession, and
 `list_statements`' `only_current` hides only what was superseded. Where nothing
 was, an old claim and its correction are both current: compare their evidence
-memories and dates rather than trusting `statement_history` or rank.
+memories rather than trusting `statement_history` or rank, and prefer what the
+user stated over what an agent recorded, whichever is newer.
 
 ## Correcting
 
@@ -34,11 +35,16 @@ space.
 
 Correct a claim on a space in these steps:
 
-1. `remember` the corrected fact as a standalone statement that says what it
-   replaces, with `subject` (see `brain-memory`).
-2. `forget` the memory that states the wrong fact (find it with `recall`,
-   `list_memories` or the statement's evidence).
-3. Optionally, `create_statement` with the new memory's id as `evidence`.
+1. Find the memory that states the wrong fact (`recall`, `list_memories` or
+   the statement's evidence).
+2. If another memory already states the right fact, `forget` the wrong one by
+   id. Otherwise `remember` the right fact as one standalone sentence, with
+   `subject` (see `brain-memory`) and the wrong memory's id as `replaces`.
+   State the fact, never that an earlier memory was wrong.
+3. Optionally, `create_statement` with the right memory's id as `evidence`.
+
+If a `forget` is refused or fails, the wrong claim is still there: tell the
+user, and never report it corrected.
 
 Supersession is applied only where the server reports it; otherwise these
 steps are the correction. A wrong edge is corrected the same way: forget the

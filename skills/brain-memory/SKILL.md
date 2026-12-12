@@ -14,8 +14,9 @@ that did not happen.
 
 Read [references/guide.md](references/guide.md) when you need to:
 
-- **correct** a stored fact — `remember` the new one, then `forget` the old
-  memory by id;
+- **correct** a stored fact — `forget` the wrong memory by id; `remember` the
+  right one with `replaces` only when no memory already states it, and tell the
+  user if a forget is refused;
 - read an **empty, partial** (`evidence_complete: false`) **or conflicting**
   recall;
 - pass ids back — memory ids are long decimal strings, every other id a UUID;

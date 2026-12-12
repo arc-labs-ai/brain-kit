@@ -327,3 +327,49 @@ describe("installing into more than one directory", () => {
     expect(readFileSync(join(a, shipped, "SKILL.md"), "utf8")).toBe("mine");
   });
 });
+
+/**
+ * How the memory skills tell an agent to correct a wrong memory. A real Codex
+ * session told "these memories are wrong" wrote three near-duplicates that
+ * restated correct memories with "prior memories were incorrect", and reported
+ * success while every `forget` it tried was cancelled.
+ */
+describe("correcting a memory", () => {
+  const read = (path: string) => readFileSync(join(SKILLS_DIR, path), "utf8");
+  const memoryGuide = () => read("brain-memory/references/guide.md");
+  const knowledgeGuide = () => read("brain-knowledge/references/guide.md");
+
+  it("forgets the wrong memory and writes a replacement only when none exists", () => {
+    const guide = memoryGuide();
+    expect(guide).toMatch(
+      /If a stored memory already states the right fact, `forget` the wrong one\s+by id and stop/,
+    );
+    expect(guide).toMatch(/Only if no memory states the right fact, `remember` it/);
+    expect(guide).not.toMatch(
+      /`remember` the corrected fact as a standalone statement that says what it\s+replaces/,
+    );
+    expect(knowledgeGuide()).toMatch(
+      /If another memory already states the right fact, `forget` the wrong one/,
+    );
+  });
+
+  it("never writes text about earlier memories being wrong", () => {
+    expect(memoryGuide()).toMatch(/Write the fact, never the history/);
+    expect(knowledgeGuide()).toMatch(/never that an earlier memory was wrong/);
+  });
+
+  it("tells the user when a forget is refused instead of reporting success", () => {
+    expect(memoryGuide()).toMatch(/If `forget` is refused,\s+cancelled or fails/);
+    expect(memoryGuide()).toMatch(/never say the\s+memory was fixed/);
+    expect(knowledgeGuide()).toMatch(/If a `forget` is refused or fails/);
+  });
+
+  it("prefers what the user stated over a newer agent record", () => {
+    for (const guide of [memoryGuide(), knowledgeGuide()]) {
+      expect(guide).toMatch(
+        /prefer what the\s+user stated over what an agent\s+recorded/i,
+      );
+      expect(guide).not.toMatch(/later date|later-dated|prefer the newer/);
+    }
+  });
+});

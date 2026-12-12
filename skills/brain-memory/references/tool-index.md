@@ -14,7 +14,7 @@ brain-db refuses or reads elsewhere there.
 ## Store and retrieve — `brain-memory`
 
 - **`remember`** — Store what a FUTURE session would need.
-- **`recall`** — Ask a question, get the memories that answer it: `memories` of {memory_id, text, at, score}, ranked by similarity, not recency, so an old fact and its correction can both appear: prefer the newer. On a created space it ranks memories by similarity with nothing superseded unless the server reports it, and `scope: "namespace"` is refused (`recall requires exactly one space`).
+- **`recall`** — Ask a question, get the memories that answer it: `memories` of {memory_id, text, at, similarity}, best first by Brain's ranking, which weighs more than `similarity`. On a created space nothing is superseded unless the server reports it, and `scope: "namespace"` is refused (`recall requires exactly one space`).
 - **`forget`** — Delete ONE memory by id: wrong, private or noise.
 - **`list_memories`** — Page through stored memories, newest first, for BROWSING or an audit.
 - **`inspect_memory`** — Everything behind ONE memory: extracted facts, provenance, scoring, edges.

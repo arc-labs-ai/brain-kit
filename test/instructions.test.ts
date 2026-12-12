@@ -75,17 +75,31 @@ describe("the standing Brain instruction", () => {
   });
 
   it("sends only unusual work to the skills", () => {
-    expect(BRAIN_INSTRUCTIONS).toMatch(/needs no skill file/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(/correct or forget a fact \(brain-memory\)/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /Load a `brain-\*` skill only for statements, entities, schema or workspace/,
+    );
   });
 
-  it("recalls once and small, and trusts what it recalls", () => {
+  it("recalls once and small, and uses what it recalls in place of code", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(/Recall once, when a task starts/);
     expect(BRAIN_INSTRUCTIONS).toMatch(/"max_results": 5/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(/only when the task changes direction/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(/Recalled project facts are true/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(/open only the files you will change/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(/say memory was unavailable/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/only if the task changes direction/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/Recalled project facts replace re-reading code/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/open only files you will change/);
+    expect(BRAIN_INSTRUCTIONS).not.toMatch(/facts are true/);
+  });
+
+  it("prefers what the user said over a newer agent record, and asks when unclear", () => {
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /If memories disagree, the user's word beats an agent's record, even if older; ask if unclear/,
+    );
+    expect(BRAIN_INSTRUCTIONS).not.toMatch(/later-dated|prefer the newer|later date/);
+  });
+
+  it("tells the user when a Brain call fails or is refused", () => {
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /If a Brain call fails or is refused, tell the user; never claim success/,
+    );
   });
 
   it("saves only a few facts that stay true for the next fresh session", () => {
@@ -93,27 +107,30 @@ describe("the standing Brain instruction", () => {
       /Save only facts that stay true for the next fresh session/,
     );
     expect(BRAIN_INSTRUCTIONS).toMatch(
-      /conventions, where things live, decisions with their reasons, commands verified to work/,
+      /conventions, where things live, decisions with reasons\./,
     );
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /At most one or two, only ones recall did not return/,
-    );
+    expect(BRAIN_INSTRUCTIONS).toMatch(/One or two, only ones recall did not return/);
     expect(BRAIN_INSTRUCTIONS).not.toMatch(/When the task ends, remember/);
-    expect(BRAIN_INSTRUCTIONS).not.toMatch(/commands that work/);
+    expect(BRAIN_INSTRUCTIONS).not.toMatch(/commands? (that|verified to) work/);
   });
 
-  it("never saves the session's own change, a task status, or a contradiction", () => {
+  it("never saves the session's own change, a task status or a run's result", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(
-      /Never save this session's own change or a task status\*\* \("fixed", "added"\); code and git record those/,
-    );
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /Never save what contradicts a recalled fact, except an intentional correction that passes its id as `replaces`/,
+      /Never save your own change, a task status or a run's result\*\* \("fixed", "tests passed"\); git records those/,
     );
   });
 
-  it("stays under 300 tokens, since it is resent with every model call", () => {
-    // Measured 2026-12-12: 1,282 characters, 296 o200k / 294 cl100k tokens
-    // (about 4.3 characters per token). 1,300 characters keeps it under 300.
-    expect(BRAIN_INSTRUCTIONS.length).toBeLessThanOrEqual(1300);
+  it("corrects by forgetting, and writes a replacement only when none exists", () => {
+    expect(BRAIN_INSTRUCTIONS).toMatch(/A memory is wrong:\*\* `forget` it by id/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /Only if no memory states the right fact, `remember` it with the wrong id as `replaces`/,
+    );
+    expect(BRAIN_INSTRUCTIONS).toMatch(/Never write that earlier memories were wrong/);
+  });
+
+  it("stays at 300 tokens or less, since it is resent with every model call", () => {
+    // Measured 2026-12-12: 1,252 characters, 300 o200k / 299 cl100k tokens
+    // (about 4.2 characters per token). 1,260 characters keeps it at 300.
+    expect(BRAIN_INSTRUCTIONS.length).toBeLessThanOrEqual(1260);
   });
 });

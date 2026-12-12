@@ -234,15 +234,34 @@ describe("recall defaults", () => {
 });
 
 describe("session guide", () => {
-  it("tells Claude to rely on the injected notes, to trust them and to say when memory is unavailable", () => {
+  it("tells Claude to rely on the injected notes and to say when a Brain call failed", () => {
     for (const distill of [true, false]) {
       const g = sessionGuide(distill);
       expect(g).toMatch(/the notes added to each prompt are what Brain holds for it/);
       expect(g).toMatch(/Rely on them; do not call `recall` when a task starts/);
       expect(g).toMatch(/only when the task changes direction and no note covers it/);
       expect(g).toMatch(/"max_results": 5\}` \(3 to 5 results\)/);
-      expect(g).toMatch(/Recalled project facts are true/);
+      expect(g).toMatch(/Recalled project facts replace re-reading code/);
+      expect(g).not.toMatch(/facts are true/);
       expect(g).toMatch(/say memory was unavailable/);
+      expect(g).toMatch(
+        /If a Brain call fails or is refused, say so to the user; never report success/,
+      );
+    }
+  });
+
+  it("prefers what the user said and corrects by forgetting, in both modes", () => {
+    for (const distill of [true, false]) {
+      const g = sessionGuide(distill);
+      expect(g).toMatch(
+        /what the user said beats what an agent recorded, even if older; ask if unclear/,
+      );
+      expect(g).not.toMatch(/later-dated|prefer the newer/);
+      expect(g).toMatch(/When the user says a memory is wrong, `forget` it by id/);
+      expect(g).toMatch(
+        /only if no memory already states the right fact, `remember` it with the wrong one's id as `replaces`/,
+      );
+      expect(g).toMatch(/Never write that earlier memories were wrong/);
     }
   });
 
@@ -251,19 +270,15 @@ describe("session guide", () => {
     expect(sessionGuide(true)).not.toMatch(/Save with `remember`/);
   });
 
-  it("without the distiller, saves only a few facts that stay true, never a status or a contradiction", () => {
+  it("without the distiller, saves only a few facts that stay true, never a status or a run's result", () => {
     const g = sessionGuide(false);
     expect(g).toMatch(/only facts that stay true for the next fresh session/);
-    expect(g).toMatch(
-      /conventions, where things live, decisions with their reasons, commands verified to work/,
-    );
+    expect(g).toMatch(/conventions, where things live, decisions with their reasons\./);
+    expect(g).not.toMatch(/commands? (that|verified to) work/);
     expect(g).toMatch(/At most one or two/);
     expect(g).toMatch(/only ones recall did not return/);
     expect(g).toMatch(
-      /Never save this session's own change or a task status \("fixed", "added"\); code and git record those/,
-    );
-    expect(g).toMatch(
-      /Never save what contradicts a recalled fact, except an intentional correction that passes its id as `replaces`/,
+      /Never save this session's own change, a task status or a run's result \("fixed", "tests passed"\); code and git record those/,
     );
   });
 

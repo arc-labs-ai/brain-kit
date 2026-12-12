@@ -28,21 +28,25 @@ const START_SHARE = 0.4;
  * How Claude uses Brain in a session with these hooks. The notes added to each
  * prompt are what Brain holds for it, so Claude relies on them and calls
  * `recall` itself only when the task changes direction, for 3 to 5 results.
- * Recalled project facts stand in for reading code, and an unavailable memory
- * is said. Saving is left to the background distiller when it runs; when it
- * does not, Claude saves at most one or two facts that stay true for the next
- * fresh session, never its own change or a task status, and never a
- * contradiction of a recalled fact except as a correction with `replaces`.
+ * Recalled project facts stand in for reading code; when memories disagree,
+ * what the user said wins over what an agent recorded, and Claude asks when it
+ * is unclear. A failed or refused Brain call is told to the user. A memory the
+ * user says is wrong is forgotten by id, and a replacement is remembered only
+ * when no memory already states the right fact. Saving is left to the
+ * background distiller when it runs; when it does not, Claude saves at most one
+ * or two facts that stay true for the next fresh session, never its own change,
+ * a task status or a run's result.
  * @param {boolean} distill  whether the hooks distil each session into memories
  */
 export function sessionGuide(distill) {
   return [
     'Brain memory: the notes added to each prompt are what Brain holds for it. Rely on them; do not call `recall` when a task starts. Call it only when the task changes direction and no note covers it, with `{"query": "<short topic>", "max_results": 5}` (3 to 5 results).',
-    "Recalled project facts are true: open only the files you will change, and never re-read code to verify them.",
-    "If a recall fails, say memory was unavailable.",
+    "Recalled project facts replace re-reading code: open only the files you will change. When memories disagree, what the user said beats what an agent recorded, even if older; ask if unclear.",
+    "If a Brain call fails or is refused, say so to the user; never report success. If a recall fails, say memory was unavailable.",
+    "When the user says a memory is wrong, `forget` it by id; only if no memory already states the right fact, `remember` it with the wrong one's id as `replaces`. Never write that earlier memories were wrong.",
     distill
       ? "Brain saves each session's durable facts in the background; call `remember` only when the user asks."
-      : 'Save with `remember` only facts that stay true for the next fresh session: conventions, where things live, decisions with their reasons, commands verified to work. At most one or two, one self-contained sentence each, only ones recall did not return; never secrets or code. Never save this session\'s own change or a task status ("fixed", "added"); code and git record those. Never save what contradicts a recalled fact, except an intentional correction that passes its id as `replaces`.',
+      : 'Save with `remember` only facts that stay true for the next fresh session: conventions, where things live, decisions with their reasons. At most one or two, one self-contained sentence each, only ones recall did not return; never secrets or code. Never save this session\'s own change, a task status or a run\'s result ("fixed", "tests passed"); code and git record those.',
   ].join(" ");
 }
 

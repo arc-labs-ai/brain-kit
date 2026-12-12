@@ -9,8 +9,8 @@ A statement is one subject–predicate–object claim drawn from a memory. Read
 them with `list_statements`, `get_statement` and `statement_history`.
 
 On a space every statement and relation edit is refused. Correct a claim by
-remembering the corrected fact and forgetting the memory that stated the wrong
-one; do not retry a refused edit.
+forgetting the memory that stated the wrong one, and remembering the right fact
+only when no memory already states it; do not retry a refused edit.
 
 The reading rules, the correction steps and asserting a statement directly are
 in [references/guide.md](references/guide.md).

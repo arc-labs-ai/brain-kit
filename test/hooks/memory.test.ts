@@ -205,10 +205,10 @@ describe("distiller windows and prompt", () => {
 
   it("asks for facts that stay true in a fresh checkout, never the session's own change", () => {
     const prompt = buildDistillPrompt("notes", "User: hi");
-    expect(prompt).toMatch(/a command\s+verified to work/);
+    expect(prompt).not.toMatch(/command\s+verified to work/);
     expect(prompt).not.toMatch(/a fix and its root/);
     expect(prompt).toMatch(
-      /Never output this session's own change or a task status \("fixed", "added"\)/,
+      /Never output this session's own change, a task status or a run's result \("fixed",\s+"tests passed"\)/,
     );
   });
 

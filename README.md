@@ -129,16 +129,24 @@ asked, and `codex exec`, which cannot ask, cancelled it with "interactive approv
 is unavailable in exec mode".
 
 connect writes one `[mcp_servers.brain.tools.<tool>]` table per Brain tool that
-is not read-only, from the annotations brain-mcp registers:
+is not read-only, from the annotations brain-mcp registers and the blast radius
+of each destructive tool:
 
-| the tool's annotations | `approval_mode` | in `codex exec` |
+| the tool | `approval_mode` | in `codex exec` |
 |---|---|---|
 | `readOnlyHint` (`recall`, `whoami`, `list_*` …) | none written; Codex's `auto` runs it | runs |
 | a write, not `destructiveHint` (`remember`, `create_entity`, `link` …) | `approve` | runs |
-| `destructiveHint` (`forget`, `delete_*`, `merge_entities`, `replace_schema` …) | `prompt` | cancelled; ask in an interactive session |
+| a destructive tool that removes one record the user can name: `forget`, `delete_statement`, `retract_statement`, `delete_relation`, `unlink` | `approve` | runs |
+| every other destructive tool: `delete_space`, `delete_session`, `replace_schema`, `drop_schema_type`, `delete_llm_credential`, `delete_entity`, `merge_entities`, `update_entity` | `prompt` | cancelled; ask in an interactive session |
 
-A destructive tool is never auto-approved. Other settings in a tool's table,
-such as `output_token_limit`, are kept.
+The rule is blast radius. A user who tells an agent a memory is wrong has asked
+for that one memory to go, and `remember` with `replaces` already forgets one
+memory without asking, so `forget` gets the same mode. An operation that
+erases or rewrites a whole scope (a space, a session, the schema, the provider
+key) or an entity, which carries every claim and edge about it, always asks.
+A destructive tool brain-mcp adds later asks until it is classified here
+(`SINGLE_RECORD_TOOLS` in `src/clients/codex-toml.ts`). Other settings in a
+tool's table, such as `output_token_limit`, are kept.
 
 ### Dry run
 
@@ -376,14 +384,19 @@ It asks the agent to:
 
 - recall once when a task starts, with at most 5 results, and again only when
   the task changes direction;
-- take recalled project facts as true, open only the files it will change or
-  must read to change them, and not re-read code to verify a recalled
-  convention;
-- say memory was unavailable when a recall is refused or fails;
-- when the task ends, remember what a later session would otherwise
-  rediscover: where things live (one short project-map fact), commands that
-  work, and decisions with their reasons, one fact per memory and nothing
-  recall already returned.
+- use recalled project facts in place of re-reading code, and open only the
+  files it will change;
+- when memories disagree, prefer what the user said over what an agent
+  recorded, however much newer the agent's record is, and ask when unclear;
+- tell the user when any Brain call fails or is refused, and never claim
+  success;
+- save at most one or two facts that stay true for the next fresh session
+  (conventions, where things live, decisions with their reasons) and only ones
+  recall did not return; never its own change, a task status or a run's result
+  ("tests passed"), which the code and git record;
+- when a memory is wrong, `forget` it by id, and `remember` the right fact with
+  `replaces` only when no memory already states it; never write text about
+  earlier memories being wrong.
 
 It also says the connection picks the space and that the skills are for
 unusual work only, so a plain recall or remember needs no skill file.
@@ -459,8 +472,11 @@ one space.
 `SessionStart` first gives Claude a short guide, the plugin's counterpart of
 the block above. It says the notes injected with each prompt are what Brain
 holds for it, so Claude relies on them and calls `recall` only when the task
-changes direction, with 3–5 results; that recalled project facts are true and
-stand in for reading code; and that an unavailable memory is said. With
+changes direction, with 3–5 results; that recalled project facts stand in for
+reading code, and what the user said beats what an agent recorded; that a
+failed or refused Brain call is told to the user; and the same correction rule
+as the block: forget the wrong memory, and remember a replacement only when no
+memory already states the right fact. With
 distillation on, the distiller saves what a later session needs; with
 `BRAIN_HOOKS_DISTILL=off` the guide carries the same save rules as the block
 above. A session whose recall failed gets no guide.

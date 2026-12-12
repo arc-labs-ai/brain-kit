@@ -1,7 +1,7 @@
 import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import { describe, expect, it } from "vitest";
 import { BRAIN_TOOLS } from "../src/clients/brain-tools.js";
-import { editCodexToml } from "../src/clients/codex-toml.js";
+import { SINGLE_RECORD_TOOLS, editCodexToml } from "../src/clients/codex-toml.js";
 import type { RemoteSpec, StdioSpec } from "../src/clients/targets.js";
 
 const dummyKey = "dummy-secret";
@@ -321,19 +321,52 @@ describe("per-tool approval", () => {
     (approvals(editCodexToml("", http))[name] as { approval_mode?: string } | undefined)
       ?.approval_mode;
 
-  it("approves writes, asks for destructive tools and leaves reads to their annotation", () => {
+  it("approves writes and single-record deletes, asks for scope-wide ones, leaves reads", () => {
     for (const tool of BRAIN_TOOLS) {
       const expected = tool.readOnly
         ? undefined
-        : tool.destructive
+        : tool.destructive && !SINGLE_RECORD_TOOLS.has(tool.name)
           ? "prompt"
           : "approve";
       expect(modeOf(tool.name), tool.name).toBe(expected);
     }
     expect(modeOf("remember")).toBe("approve");
     expect(modeOf("recall")).toBeUndefined();
-    for (const name of ["forget", "delete_space", "delete_entity", "replace_schema"]) {
+  });
+
+  it("lets codex exec forget one memory, the same as remember with replaces", () => {
+    expect(modeOf("forget")).toBe("approve");
+    expect(modeOf("forget")).toBe(modeOf("remember"));
+    for (const name of [
+      "delete_statement",
+      "retract_statement",
+      "delete_relation",
+      "unlink",
+    ]) {
+      expect(modeOf(name), name).toBe("approve");
+    }
+  });
+
+  it("always asks before a bulk or irreversible scope operation", () => {
+    for (const name of [
+      "delete_space",
+      "delete_session",
+      "replace_schema",
+      "drop_schema_type",
+      "delete_llm_credential",
+      "delete_entity",
+      "merge_entities",
+      "update_entity",
+    ]) {
       expect(modeOf(name), name).toBe("prompt");
+    }
+  });
+
+  it("names only real destructive tools as single-record", () => {
+    for (const name of SINGLE_RECORD_TOOLS) {
+      const tool = BRAIN_TOOLS.find((t) => t.name === name);
+      expect(tool, name).toBeDefined();
+      expect(tool?.destructive, name).toBe(true);
     }
   });
 

@@ -94,7 +94,7 @@ const SPACE_NOTES = {
   delete_space:
     "Refused on a created space (`SPACE_DELETE is not supported on an exact space`); nothing is deleted.",
   recall:
-    'On a created space it ranks memories by similarity with nothing superseded unless the server reports it, and `scope: "namespace"` is refused (`recall requires exactly one space`).',
+    'On a created space nothing is superseded unless the server reports it, and `scope: "namespace"` is refused (`recall requires exactly one space`).',
   statement_history:
     "On a created space a chain grows only where the server reports supersession.",
   create_statement: "On a created space `evidence` must name 1-8 active memory ids.",

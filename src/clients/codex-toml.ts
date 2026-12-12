@@ -304,17 +304,39 @@ function editDocument(source: string, spec: ServerSpec): string {
 }
 
 /**
+ * Destructive tools whose blast radius is one record the user can name: one
+ * memory, one claim or one edge. A user who says a memory is wrong
+ * has asked for exactly this change, and `remember` with `replaces` already
+ * forgets one memory unprompted, so these run without asking.
+ *
+ * Every other destructive tool (deleting, overwriting or merging entities, which
+ * carry every claim and edge about them; dropping or replacing schema; deleting
+ * a session, the space or the provider key) acts on a whole scope or cannot be
+ * undone, and always asks. A destructive tool
+ * not named here asks too.
+ */
+export const SINGLE_RECORD_TOOLS: ReadonlySet<string> = new Set([
+  "forget",
+  "delete_statement",
+  "retract_statement",
+  "delete_relation",
+  "unlink",
+]);
+
+/**
  * Codex's approval for one Brain tool, or undefined to keep Codex's default.
  *
  * Codex's default (`auto`) runs a tool annotated `readOnlyHint` without asking,
  * and asks for any other tool unless it is annotated neither destructive nor
  * open-world. Brain's write tools carry no `openWorldHint`, so without an
  * override every write asks, and `codex exec`, which cannot ask, cancels it.
- * A non-destructive write is approved; a destructive one always asks.
+ * A non-destructive write and a single-record delete are approved; any other
+ * destructive tool always asks.
  */
 function approvalMode(tool: BrainTool): "approve" | "prompt" | undefined {
   if (tool.readOnly) return undefined;
-  return tool.destructive ? "prompt" : "approve";
+  if (!tool.destructive) return "approve";
+  return SINGLE_RECORD_TOOLS.has(tool.name) ? "approve" : "prompt";
 }
 
 /**

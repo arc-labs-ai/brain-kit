@@ -84,24 +84,43 @@ Read what comes back:
 `include_graph: true` adds the entities, statements and relations each hit is
 connected to.
 
-Recall ranks memories by **similarity, not recency**, and an old memory stays
-recallable until it is forgotten. When two memories disagree, prefer the one
-that says it replaces the other or carries the later date, and say so.
+Recall ranks memories by relevance, not recency, and an old memory stays
+recallable until it is forgotten. Each hit's `similarity` is one input to that
+ranking, so it need not fall down the list.
+
+When two memories disagree, **prefer what the user stated over what an agent
+recorded**, and say which you followed. Recency does not decide it: an agent's
+record of its own work ("tests pass", "the bug is fixed") is almost always newer
+than what the user told it. When it is unclear who said what, ask the user.
 
 ## Correcting a fact
 
-A corrected fact does not replace the old one by itself. To correct one:
+When the user says a stored memory is wrong:
 
-1. `remember` the corrected fact as a standalone statement that says what it
-   replaces — "As of 2026-12, billing is owned by Raj, not Priya".
-2. Find the memory that states the wrong fact (`recall` or `list_memories`)
-   and `forget` it by id. Leave a memory that is right in other respects and
-   only implies the old fact.
-3. Optionally, `create_statement` with the new memory's id as `evidence`
-   (see `brain-knowledge`).
+1. Find the wrong memory (`recall` or `list_memories`) and read what else came
+   back.
+2. **If a stored memory already states the right fact, `forget` the wrong one
+   by id and stop.** Writing the right fact again only adds a duplicate.
+3. Only if no memory states the right fact, `remember` it as one standalone
+   sentence with the wrong memory's id as `replaces`; the wrong one is
+   forgotten once the new one is stored. If a stored memory turns out to say
+   it already, nothing new is stored and the result names it as `existing`.
+4. Leave a memory that is right in other respects and only implies the old
+   fact.
 
-Supersession is applied only where the server reports it (a superseded claim in
-`statement_history`); otherwise the steps above are the correction.
+Write the fact, never the history: "Tests run with `pnpm test`", not "prior
+memories claiming `npm test` are incorrect". Text about other memories matches
+the wrong fact on recall and keeps it alive.
+
+**Report what happened, not what you meant to do.** If `forget` is refused,
+cancelled or fails, or a `remember` result carries `replace_failed`, the wrong
+memory is still there: tell the user which one and why, and never say the
+memory was fixed.
+
+Optionally, `create_statement` with the new memory's id as `evidence` (see
+`brain-knowledge`). Supersession is applied only where the server reports it (a
+superseded claim in `statement_history`); otherwise the steps above are the
+correction.
 
 `forget` is also how to remove anything that should never have been stored —
 wrong, private, or noise.
