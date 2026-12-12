@@ -64,42 +64,82 @@ export const MARKETPLACE_SOURCE = "arc-labs-ai/brain-kit";
 /**
  * This package's own checkout, or `undefined` when it cannot be established.
  *
- * A marketplace added from a FOLDER reports an absolute path, which never
- * equals `owner/repo` — so a developer working on brain-kit saw their own
- * checkout reported as a stranger's marketplace and the install refused. The
- * path they were refused over was this very package. Walks up from the
- * compiled file looking for our own `package.json` rather than counting `..`
- * segments, which is a different number in `src/` and in `dist/`.
+ * Walks up from the compiled file to the `package.json` named `@brain-db/cli`,
+ * which is a different number of levels in `src/` and in `dist/`.
  */
-function ownCheckout(): string | undefined {
+function ownPackageRoot(): string | undefined {
   try {
     let dir = dirname(fileURLToPath(import.meta.url));
     for (let up = 0; up < 6; up++) {
-      const manifest = join(dir, "package.json");
-      if (existsSync(manifest)) {
-        const name = (JSON.parse(readFileSync(manifest, "utf8")) as { name?: unknown })
-          .name;
-        if (name === "@brain-db/cli") return realpathSync(dir);
-      }
+      if (isBrainKitRoot(dir)) return realpathSync(dir);
       const parent = resolve(dir, "..");
       if (parent === dir) break;
       dir = parent;
     }
   } catch {
-    // Unreadable manifest, a symlink that does not resolve, a bundled build
-    // with no package.json beside it. Not knowing is the safe answer: the
-    // caller then treats a folder marketplace as foreign, which refuses
-    // rather than removes.
+    // Unresolvable path or bundled build: no checkout is known.
   }
   return undefined;
 }
 
-/** Whether a marketplace path is this same checkout, by identity not prefix. */
-function isOwnCheckout(where: string): boolean {
-  const own = ownCheckout();
-  if (!own) return false;
+/** Whether `dir` holds this package's `package.json`. */
+function isBrainKitRoot(dir: string): boolean {
   try {
-    return realpathSync(where) === own;
+    const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
+      name?: unknown;
+    };
+    return manifest.name === "@brain-db/cli";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Where `connect` installs the Claude Code plugin from.
+ *
+ * - **directory**: the running CLI is a brain-kit source checkout or a local
+ *   build of one — its root carries `.claude-plugin/marketplace.json`, which
+ *   the published package does not ship. The plugin then comes from the same
+ *   tree as the CLI, so the two always match.
+ * - **github**: every other run, such as `npx @brain-db/cli`, installs from the
+ *   published `arc-labs-ai/brain-kit` marketplace.
+ */
+export type PluginSource =
+  | { kind: "directory"; path: string }
+  | { kind: "github"; repo: string };
+
+export function pluginSource(): PluginSource {
+  const root = ownPackageRoot();
+  if (root && existsSync(join(root, ".claude-plugin", "marketplace.json"))) {
+    return { kind: "directory", path: root };
+  }
+  return { kind: "github", repo: MARKETPLACE_SOURCE };
+}
+
+/** What `claude plugin marketplace add` takes for `source`. */
+function sourceArgument(source: PluginSource): string {
+  return source.kind === "directory" ? source.path : source.repo;
+}
+
+/**
+ * Whether a registered marketplace location is one of ours: the published
+ * repository, or a brain-kit checkout (identified by its `package.json`, by
+ * resolved path, never by name prefix).
+ */
+function isOurLocation(where: string): boolean {
+  if (where === MARKETPLACE_SOURCE) return true;
+  try {
+    return isBrainKitRoot(realpathSync(where));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a registered marketplace location is exactly `source`. */
+function isSameSource(where: string, source: PluginSource): boolean {
+  if (source.kind === "github") return where === source.repo;
+  try {
+    return realpathSync(where) === realpathSync(source.path);
   } catch {
     return false;
   }
@@ -186,7 +226,7 @@ export function install(
       writer.kind === "json"
         ? writer.path
         : writer.kind === "plugin"
-          ? `plugin ${PLUGIN}@${MARKETPLACE}`
+          ? `plugin ${PLUGIN}@${MARKETPLACE} from ${sourceArgument(pluginSource())}`
           : codexConfigPath();
     return { client: target, status: "skipped", detail: `would configure ${where}` };
   }
@@ -246,10 +286,10 @@ function viaJson(
  *    `@brain-db/mcp init` leaves the plugin healthy-looking and inert. Only a
  *    server that matches OUR signature is removed — a `brain` server someone
  *    else wrote is theirs, and is reported rather than deleted.
- * 2. **Point the marketplace at the right source.** If one is already
- *    registered under this name from somewhere else, it is replaced; adding
- *    over an existing name is an error, and leaving a stale source installs a
- *    stale plugin.
+ * 2. **Point the marketplace at the right source** ({@link pluginSource}):
+ *    this checkout when the CLI runs from one, else the published repository.
+ *    Our other source under the same name is replaced; a foreign one is
+ *    refused.
  * 3. **`--config` for the credential**, which stores a `sensitive` value the
  *    way the interactive flow does: in the keychain, not in a file.
  */
@@ -271,8 +311,11 @@ function viaPlugin(target: ClientTarget, bin: string, spec: ServerSpec): Outcome
     };
   }
 
-  const marketplace = ensureMarketplace(bin);
-  if (marketplace) return { client: target, status: "failed", detail: marketplace };
+  const source = pluginSource();
+  const marketplace = ensureMarketplace(bin, source);
+  if ("failure" in marketplace) {
+    return { client: target, status: "failed", detail: marketplace.failure };
+  }
 
   const id = `${PLUGIN}@${MARKETPLACE}`;
 
@@ -295,12 +338,12 @@ function viaPlugin(target: ClientTarget, bin: string, spec: ServerSpec): Outcome
     return { client: target, status: "failed", detail: refreshed.detail };
   }
 
-  if (!supportsPluginSpace(bin, id)) {
+  const missing = missingPluginSpace(bin, id);
+  if (missing) {
     return {
       client: target,
       status: "failed",
-      detail:
-        "update the installed Brain plugin from the arc-labs marketplace, then run connect again",
+      detail: pluginSpaceRemedy(missing, source),
     };
   }
 
@@ -310,6 +353,7 @@ function viaPlugin(target: ClientTarget, bin: string, spec: ServerSpec): Outcome
   }
 
   const notes = [stored.detail];
+  if (marketplace.note) notes.push(marketplace.note);
   if (refreshed.kind === "updated") notes.push(refreshed.detail);
   if (shadow === "removed") {
     notes.push("removed the old server that was shadowing it");
@@ -441,22 +485,43 @@ export function activePluginFolder(
   );
 }
 
-function supportsPluginSpace(bin: string, id: string): boolean {
+/**
+ * What the installed plugin lacks for a per-install Brain space, or
+ * `undefined` when it has it. The CLI hands the plugin its granted space
+ * through the `brain_space` option, so the manifest must declare that option
+ * and pass it to the MCP server as `CLAUDE_PLUGIN_OPTION_BRAIN_SPACE`.
+ */
+function missingPluginSpace(bin: string, id: string): string | undefined {
   const folder = activePluginFolder(bin, id);
-  if (!folder) return false;
-
+  if (!folder) return "the installed plugin could not be found in `claude plugin list`";
+  const path = join(folder, ".claude-plugin", "plugin.json");
+  let manifest: unknown;
   try {
-    const manifest = JSON.parse(
-      readFileSync(join(folder, ".claude-plugin", "plugin.json"), "utf8"),
-    );
-    return (
-      manifest?.userConfig?.brain_space?.type === "string" &&
-      manifest?.mcpServers?.brain?.env?.CLAUDE_PLUGIN_OPTION_BRAIN_SPACE ===
-        "${user_config.brain_space}"
-    );
+    manifest = JSON.parse(readFileSync(path, "utf8"));
   } catch {
-    return false;
+    return `its manifest ${path} could not be read`;
   }
+  const declared = isRecord(manifest) ? manifest : {};
+  const userConfig = isRecord(declared.userConfig) ? declared.userConfig : {};
+  const option = userConfig.brain_space;
+  if (!isRecord(option) || option.type !== "string") {
+    return `its manifest ${path} declares no \`brain_space\` option`;
+  }
+  const servers = isRecord(declared.mcpServers) ? declared.mcpServers : {};
+  const server = isRecord(servers.brain) ? servers.brain : {};
+  const env = isRecord(server.env) ? server.env : {};
+  if (env.CLAUDE_PLUGIN_OPTION_BRAIN_SPACE !== "${user_config.brain_space}") {
+    return `its manifest ${path} does not pass \`brain_space\` to the brain MCP server as CLAUDE_PLUGIN_OPTION_BRAIN_SPACE`;
+  }
+  return undefined;
+}
+
+/** The failure line for a plugin without per-install space support. */
+function pluginSpaceRemedy(missing: string, source: PluginSource): string {
+  const what = `the installed Brain plugin cannot take the space this connect granted: ${missing}`;
+  return source.kind === "github"
+    ? `${what}. The ${MARKETPLACE} marketplace (${source.repo}) does not publish a plugin with it yet — run connect from a brain-kit checkout (\`node dist/bin.js connect\`), which installs the plugin from that checkout`
+    : `${what}. This checkout's plugin (${source.path}/clients/claude-code) lacks it — update the checkout, then run connect again`;
 }
 
 /**
@@ -563,54 +628,64 @@ function isOurs(entry: ListedServer | undefined, spec: ServerSpec): boolean {
 }
 
 /**
- * Make sure the marketplace is registered and points where we expect.
+ * Make sure the marketplace is registered from `source`.
  *
- * Returns a failure message, or `undefined` when it is ready.
- *
- * ## Why this reads the list instead of the add's output
- *
- * The first version ran `marketplace add` and, on failure, decided whether it
- * was already registered by looking for "already" or "exists" in the output.
- * The error for a repository that does not exist is:
- *
- *     Please make sure you have the correct access rights
- *     and the repository exists.
- *
- * — which contains "exists". So a MISSING repo read as "already registered",
- * and the next step was `marketplace remove`, which uninstalls every plugin
- * from that marketplace and deletes its stored secrets. A substring match on
- * somebody else's prose decided whether to run a destructive command.
- *
- * `marketplace list --json` answers the question directly.
+ * Absent: added. Registered from our other source: removed and re-added from
+ * `source`. Registered from anywhere else: refused, because removal would
+ * uninstall that marketplace's plugins and delete their stored options.
+ * Registration is read from `marketplace list --json`, never inferred from
+ * the wording of an `add` failure.
  */
-function ensureMarketplace(bin: string): string | undefined {
-  // One lookup: each call shells out to the CLI, and the refusal below needs
-  // the same answer's `where`.
+function ensureMarketplace(
+  bin: string,
+  source: PluginSource,
+): { failure: string } | { note: string | undefined } {
   const state = findMarketplace(bin, MARKETPLACE);
+  const wanted = sourceArgument(source);
 
-  if (state.kind === "ours") return undefined;
+  if (
+    state.kind === "ours" &&
+    state.where !== undefined &&
+    isSameSource(state.where, source)
+  ) {
+    return { note: undefined };
+  }
 
   if (state.kind === "foreign") {
-    // Registered, but from somewhere else — a local checkout, or an older
-    // source. Re-pointing means `marketplace remove`, which UNINSTALLS the
-    // plugins from it and deletes their secrets. That is not a call to make
-    // silently on somebody's behalf.
-    /* NAME WHERE IT POINTS. `MarketplaceState.where` is carried for exactly
-       this sentence and was then dropped from it: "somewhere else" tells the
-       reader nothing they can act on, and the thing they need is the path or
-       repo now holding the name. */
+    // `marketplace remove` uninstalls the plugins from it and deletes their
+    // stored options, so a marketplace that is not ours is never re-pointed.
     const origin = state.where ? `from ${state.where}` : "from an unknown source";
-    return `a marketplace called "${MARKETPLACE}" is already registered ${origin}. Re-pointing it would uninstall its plugins and delete their stored options, so it is left alone — remove it yourself (\`${bin} plugin marketplace remove ${MARKETPLACE}\`) if you want ${MARKETPLACE_SOURCE}.`;
+    return {
+      failure: `a marketplace called "${MARKETPLACE}" is already registered ${origin}. Re-pointing it would uninstall its plugins and delete their stored options, so it is left alone — remove it yourself (\`${bin} plugin marketplace remove ${MARKETPLACE}\`) if you want ${wanted}.`,
+    };
   }
 
-  const added = run(bin, ["plugin", "marketplace", "add", MARKETPLACE_SOURCE], {
+  // Ours, from the other source (the GitHub repository or a brain-kit
+  // checkout). Removing it uninstalls the Brain plugin and its options; the
+  // install and configure steps that follow put both back from `source`.
+  let note: string | undefined;
+  if (state.kind === "ours") {
+    const removed = run(bin, ["plugin", "marketplace", "remove", MARKETPLACE], {
+      timeoutMs: 60_000,
+    });
+    if (removed.code !== 0) {
+      return {
+        failure: `could not switch the ${MARKETPLACE} marketplace from ${state.where ?? "its old source"} to ${wanted}: ${reasonFrom(removed)}`,
+      };
+    }
+    note = `switched the ${MARKETPLACE} marketplace from ${state.where ?? "its old source"} to ${wanted}`;
+  }
+
+  const added = run(bin, ["plugin", "marketplace", "add", wanted], {
     timeoutMs: 120_000,
   });
-  if (added.code === 0) return undefined;
+  if (added.code === 0) return { note };
   if (added.timedOut) {
-    return `adding the ${MARKETPLACE} marketplace timed out — check your network, or add it yourself with \`${bin} plugin marketplace add ${MARKETPLACE_SOURCE}\``;
+    return {
+      failure: `adding the ${MARKETPLACE} marketplace timed out — check your network, or add it yourself with \`${bin} plugin marketplace add ${wanted}\``,
+    };
   }
-  return reasonFrom(added);
+  return { failure: reasonFrom(added) };
 }
 
 /**
@@ -650,23 +725,10 @@ function findMarketplace(bin: string, name: string): MarketplaceState {
       : typeof entry.path === "string"
         ? entry.path
         : undefined;
-  // Only our own repository counts as ours. A local checkout reports its
-  // absolute path, which never equals `owner/repo`, so a developer's own
-  // marketplace reads as "foreign" — and that is the direction to be wrong in:
-  // `marketplace remove` uninstalls every plugin from it and deletes their
-  // stored options, so a wrong "ours" is destructive and a wrong "foreign" is
-  // one line of output asking them to remove it themselves.
-  if (where === MARKETPLACE_SOURCE) return { kind: "ours", where };
-  /* A FOLDER MARKETPLACE POINTING AT THIS CHECKOUT IS NOT A STRANGER'S. It is
-     the package currently running, so its plugin is the one we would install
-     and there is nothing to re-point: `ensureMarketplace` can return clean and
-     the install proceeds. Compared by resolved path identity, never by prefix
-     — a sibling directory whose name merely starts the same is somebody
-     else's, and the cost of a wrong "ours" is `marketplace remove`
-     uninstalling their plugins. */
-  if (where !== undefined && isOwnCheckout(where)) {
-    return { kind: "ours", where };
-  }
+  // Ours means the published repository or a brain-kit checkout. A wrong
+  // "ours" is destructive (`marketplace remove` uninstalls every plugin from
+  // it), so anything unrecognised is foreign.
+  if (where !== undefined && isOurLocation(where)) return { kind: "ours", where };
   return { kind: "foreign", where };
 }
 
@@ -948,7 +1010,7 @@ export function removeMarketplace(
   if (state.kind === "foreign") {
     return {
       status: "kept",
-      detail: `marketplace ${MARKETPLACE} points at ${state.where ?? "somewhere else"}, not ${MARKETPLACE_SOURCE} — left alone`,
+      detail: `marketplace ${MARKETPLACE} points at ${state.where ?? "somewhere else"}, which is not a Brain source — left alone`,
     };
   }
 

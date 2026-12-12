@@ -524,6 +524,19 @@ existing install as an update. Restart Claude Code to load it. `doctor` compares
 the skills of the copy Claude Code actually loads (the marketplace folder for a
 directory marketplace, else the installed cache version) with the shipped ones.
 
+**Where the plugin comes from.** `npx @brain-db/cli` installs it from the
+GitHub marketplace, `arc-labs-ai/brain-kit`. A brain-kit checkout or a local
+build of one (`node dist/bin.js connect …`) installs it from that checkout
+instead, as a directory marketplace, so the CLI and the plugin come from the
+same tree whatever version it carries. The rule is the checkout's
+`.claude-plugin/marketplace.json`, which the published package does not ship.
+Switching between the two re-registers the `arc-labs` marketplace, which
+uninstalls the plugin and its options for a moment; connect installs and
+configures it again in the same run. A marketplace called `arc-labs` that is
+neither our repository nor a brain-kit checkout is never touched. When the
+installed plugin cannot take the granted space, connect names the missing
+`brain_space` option or binding and where it would come from.
+
 Claude Code is the asymmetric one, and deliberately: a user-scoped MCP server
 shadows a plugin's server of the same name, so writing one beside the plugin
 would break the thing we just installed. If an older install left such a

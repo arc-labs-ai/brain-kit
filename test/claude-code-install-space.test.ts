@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { install } from "../src/clients/install.js";
 import { targetById } from "../src/clients/targets.js";
@@ -10,8 +11,8 @@ const ID = "brain@arc-labs";
 const KEY = "brain_fixture_claude_key";
 const BACKEND = "http://127.0.0.1";
 const SPACE = "approved";
-const UPDATE =
-  "update the installed Brain plugin from the arc-labs marketplace, then run connect again";
+const CHECKOUT = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const UPDATE = "the installed Brain plugin cannot take the space this connect granted";
 const REFUSAL =
   "could not save Brain plugin options; check the installed Claude Code version and run connect again";
 const MANIFEST = {
@@ -62,7 +63,13 @@ if (args[0] === "--version") {
 } else if (command === "mcp list") {
   console.log("{}");
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace list") {
-  console.log(JSON.stringify([{ name: "arc-labs", repo: "arc-labs-ai/brain-kit" }]));
+  console.log(fs.readFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, "utf8"));
+} else if (args.slice(0, 3).join(" ") === "plugin marketplace remove") {
+  log({ removed: args[3] });
+  fs.writeFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, "[]");
+} else if (args.slice(0, 3).join(" ") === "plugin marketplace add") {
+  log({ added: args[3] });
+  fs.writeFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, JSON.stringify([{ name: "arc-labs", source: "directory", path: args[3] }]));
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace update") {
   log({ refreshed: args[3] });
 } else if (command === "plugin update" && args[2] === ${JSON.stringify(ID)}) {
@@ -105,7 +112,12 @@ if (args[0] === "--version") {
     );
     vi.stubEnv("FIXTURE_CLAUDE_CONFIGURE", "");
     vi.stubEnv("FIXTURE_CLAUDE_UPDATE", "");
+    marketplaces([{ name: "arc-labs", source: "directory", path: CHECKOUT }]);
   });
+
+  function marketplaces(entries: unknown): void {
+    writeFileSync(join(home, "marketplaces.json"), JSON.stringify(entries));
+  }
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -284,11 +296,47 @@ if (args[0] === "--version") {
         break;
     }
 
-    expect(install(claudeCode(), http, false)).toMatchObject({
-      status: "failed",
-      detail: UPDATE,
-    });
+    const outcome = install(claudeCode(), http, false);
+    expect(outcome.status).toBe("failed");
+    expect(outcome.detail).toContain(UPDATE);
+    expect(outcome.detail).toContain(`${CHECKOUT}/clients/claude-code`);
     expect(invocations().some(({ values, config }) => values || config)).toBe(false);
+  });
+
+  it("installs from this checkout when it is the running CLI", () => {
+    marketplaces([]);
+    listing([userPlugin()]);
+    expect(install(claudeCode(), http, false).status).toBe("configured");
+    expect(invocations()).toContainEqual({ added: CHECKOUT });
+  });
+
+  it("switches our GitHub marketplace to this checkout", () => {
+    marketplaces([{ name: "arc-labs", source: "github", repo: "arc-labs-ai/brain-kit" }]);
+    listing([userPlugin()]);
+    const outcome = install(claudeCode(), http, false);
+
+    expect(outcome.status).toBe("configured");
+    expect(outcome.detail).toContain(
+      `switched the arc-labs marketplace from arc-labs-ai/brain-kit to ${CHECKOUT}`,
+    );
+    const steps = invocations().flatMap((entry) =>
+      "removed" in entry || "added" in entry ? [entry] : [],
+    );
+    expect(steps).toEqual([{ removed: "arc-labs" }, { added: CHECKOUT }]);
+  });
+
+  it("leaves a marketplace of the same name from elsewhere alone", () => {
+    const elsewhere = join(home, "someone-else");
+    mkdirSync(elsewhere);
+    marketplaces([{ name: "arc-labs", source: "directory", path: elsewhere }]);
+    listing([userPlugin()]);
+    const outcome = install(claudeCode(), http, false);
+
+    expect(outcome.status).toBe("failed");
+    expect(outcome.detail).toContain(`already registered from ${elsewhere}`);
+    expect(invocations().some((entry) => "removed" in entry || "added" in entry)).toBe(
+      false,
+    );
   });
 
   it("reports an old plugin and still configures Cursor through connect", async () => {

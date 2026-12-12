@@ -37,6 +37,8 @@ export {
   inspect,
   MARKETPLACE,
   MARKETPLACE_SOURCE,
+  type PluginSource,
+  pluginSource,
   type MarketplaceState,
   marketplaceState,
   type Outcome,
