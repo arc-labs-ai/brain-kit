@@ -11,6 +11,7 @@
 /** @typedef {import("./health.mjs").Outage} Outage */
 /** @typedef {import("./health.mjs").SessionHealth} SessionHealth */
 /** @typedef {import("./project.mjs").ProjectScope} ProjectScope */
+/** @typedef {import("./project.mjs").KeySpaces} KeySpaces */
 
 export { loadConfig } from "./config.mjs";
 export { sessionHealth } from "./health.mjs";
@@ -18,6 +19,7 @@ export { createLogger, silentLogger } from "./log.mjs";
 export {
   PIN_FILE,
   claimProjectSpace,
+  keySpaces,
   normalizeRemote,
   personalSpace,
   readPin,

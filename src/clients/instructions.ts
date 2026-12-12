@@ -9,9 +9,13 @@
  * needs; no skill file is read for one.
  *
  * What it asks for: one small recall when a task starts, recalled project facts
- * taken as true so the agent reads only the files it changes, a plain statement
- * when memory is unavailable, and, when the task ends, one memory per fact a
- * later session would otherwise rediscover.
+ * taken as true so the agent reads only the files it changes, and a plain
+ * statement when memory is unavailable. It saves at most one or two facts that
+ * stay true for the next fresh session (conventions, where things live,
+ * decisions with their reasons, commands verified to work) and only ones recall
+ * did not return. It never saves the session's own change or a task status,
+ * which the code and git record, and never a fact that contradicts a recalled
+ * one unless it is a correction passing the old memory's id as `replaces`.
  *
  * The block sits between markers and is the only part of the file this module
  * writes or removes; the rest of the file is the user's.
@@ -32,10 +36,11 @@ export const BRAIN_INSTRUCTIONS = `${START}
 The \`brain\` MCP server is this user's memory across sessions. Use it without being asked; a plain recall or remember needs no skill file.
 
 - **Recall once, when a task starts:** \`recall\` with \`{"query": "<short topic>", "max_results": 5}\`. Recall again only when the task changes direction.
-- **Trust it.** Recalled project facts are true. Open only the files you will change or must read to change them; never re-read code to verify a recalled convention.
-- If a recall is refused or fails, say memory was unavailable. Never claim a recall or write that did not happen.
-- **When the task ends, remember** what a later session would otherwise rediscover: where things live (one short project-map fact), commands that work, decisions with their reasons. \`remember\` with \`{"content": "<one self-contained sentence>"}\`, one fact per call, nothing recall already returned. Never store secrets or code.
-- The connection picks the space; never pass one. Load a \`brain-*\` skill only to correct or forget a fact (brain-memory), or for statements, entities, schema or workspace work.
+- **Recalled project facts are true:** open only the files you will change, and never re-read code to verify them.
+- If a recall fails, say memory was unavailable; never claim a call that did not happen.
+- **Save only facts that stay true for the next fresh session:** conventions, where things live, decisions with their reasons, commands verified to work. At most one or two, only ones recall did not return: \`remember\` with \`{"content": "<one self-contained sentence>"}\`. Never secrets or code.
+- **Never save this session's own change or a task status** ("fixed", "added"); code and git record those. Never save what contradicts a recalled fact, except an intentional correction that passes its id as \`replaces\`.
+- Never pass a space. Load a \`brain-*\` skill only to correct or forget a fact (brain-memory) or for statements, entities, schema or workspace work.
 ${END}`;
 
 /**

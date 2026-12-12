@@ -386,6 +386,107 @@ describe("headers", () => {
   });
 });
 
+describe("a space key", () => {
+  const bound = (env: Record<string, string> = {}) =>
+    cfg({ CLAUDE_PLUGIN_OPTION_BRAIN_SPACE: "walk-team", ...env });
+  const deps = (fetchImpl: typeof fetch) => ({
+    fetchImpl,
+    log: silentLogger,
+    env: { HOME: home },
+  });
+
+  it("addresses only its own space, once per hook, in a project with no pin offer", async () => {
+    const dir = repo(join(root, "bound"), "https://github.com/acme/bound.git");
+    const { calls, fetchImpl } = fakeBrain(() => json(200, hits("w", 2)));
+    const start = JSON.parse(
+      await runHook(
+        "session-start",
+        undefined,
+        bound({ BRAIN_HOOKS_DISTILL: "off" }),
+        stdin({ session_id: "k1", cwd: dir, source: "startup" }),
+        deps(fetchImpl),
+      ),
+    );
+    expect(calls.map((c) => c.headers["x-brain-space"])).toEqual(["walk-team"]);
+    const ctx: string = start.hookSpecificOutput.additionalContext;
+    expect(ctx).toContain("Standing memory from Brain for bound");
+    expect(ctx).toContain("- w memory 0");
+    expect(ctx).not.toContain("Your personal memory from Brain");
+    expect(start).not.toHaveProperty("systemMessage");
+
+    await runHook(
+      "prompt",
+      undefined,
+      bound(),
+      stdin({ session_id: "k1", cwd: dir, prompt: "how do we run the tests here?" }),
+      deps(fetchImpl),
+    );
+    expect(calls.map((c) => c.headers["x-brain-space"])).toEqual([
+      "walk-team",
+      "walk-team",
+    ]);
+  });
+
+  it("recalls its space outside any project, and stores what the user asks to remember there", async () => {
+    const { calls, fetchImpl } = fakeBrain((c) =>
+      json(200, c.url.endsWith("/v1/recall") ? hits("w", 0) : { memory_id: "9" }),
+    );
+    await runHook(
+      "prompt",
+      undefined,
+      bound(),
+      stdin({
+        session_id: "k2",
+        cwd: home,
+        prompt: "remember that I prefer tabs over spaces",
+      }),
+      deps(fetchImpl),
+    );
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) expect(c.headers["x-brain-space"]).toBe("walk-team");
+    expect(calls.some((c) => c.url.endsWith("/v1/memories"))).toBe(true);
+  });
+
+  it("refuses by name a project pinned to a space the key cannot reach, without a call", async () => {
+    const dir = repo(join(root, "pinned-elsewhere"));
+    mkdirSync(join(dir, ".brain"));
+    writeFileSync(join(dir, ".brain", "project"), '{"space":"other-team"}');
+    const { calls, fetchImpl } = fakeBrain(() => json(200, hits("w", 1)));
+    const out = JSON.parse(
+      await runHook(
+        "session-start",
+        undefined,
+        bound(),
+        stdin({ session_id: "k3", cwd: dir, source: "startup" }),
+        deps(fetchImpl),
+      ),
+    );
+    expect(calls).toHaveLength(0);
+    expect(out).not.toHaveProperty("hookSpecificOutput");
+    expect(out.systemMessage).toBe(
+      `Brain memory is off: ${join(dir, ".brain", "project")} pins space "other-team", but the key reaches only space "walk-team". Connect with a key for "other-team", or remove the pin.`,
+    );
+  });
+
+  it("serves a project pinned to its own space", async () => {
+    const dir = repo(join(root, "pinned-same"));
+    mkdirSync(join(dir, ".brain"));
+    writeFileSync(join(dir, ".brain", "project"), '{"space":"walk-team"}');
+    const { calls, fetchImpl } = fakeBrain(() => json(200, hits("w", 1)));
+    const out = JSON.parse(
+      await runHook(
+        "session-start",
+        undefined,
+        bound(),
+        stdin({ session_id: "k4", cwd: dir, source: "startup" }),
+        deps(fetchImpl),
+      ),
+    );
+    expect(calls.map((c) => c.headers["x-brain-space"])).toEqual(["walk-team"]);
+    expect(out.hookSpecificOutput.additionalContext).toContain("- w memory 0");
+  });
+});
+
 describe("down-Brain notice", () => {
   /** A pinned project, so no pin offer joins the notice. */
   const dir = () => {
@@ -459,7 +560,10 @@ describe("down-Brain notice", () => {
         env: { HOME: home },
       },
     );
-    expect(JSON.parse(out).systemMessage).toContain("needs a namespace key");
+    const notice: string = JSON.parse(out).systemMessage;
+    expect(notice).toContain("the key is bound to one space");
+    expect(notice).toContain("set the plugin's brain_space option");
+    expect(notice).not.toContain("namespace key");
   });
 
   it("says when no Brain URL is configured, without a call", async () => {

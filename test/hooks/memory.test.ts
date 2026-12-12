@@ -203,6 +203,15 @@ describe("distiller windows and prompt", () => {
     expect(prompt).not.toContain("[project:x]");
   });
 
+  it("asks for facts that stay true in a fresh checkout, never the session's own change", () => {
+    const prompt = buildDistillPrompt("notes", "User: hi");
+    expect(prompt).toMatch(/a command\s+verified to work/);
+    expect(prompt).not.toMatch(/a fix and its root/);
+    expect(prompt).toMatch(
+      /Never output this session's own change or a task status \("fixed", "added"\)/,
+    );
+  });
+
   it("parses tagged bullets into facts with their space", () => {
     const facts = parseFacts(
       "- [personal] The user prefers short answers.\n- [project] The gateway listens on 8080.\n- The cache is sharded per core.\n- [project] Deploys now run on Thursday instead of Tuesday.\nNONE",

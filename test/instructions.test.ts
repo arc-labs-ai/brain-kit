@@ -79,21 +79,41 @@ describe("the standing Brain instruction", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(/correct or forget a fact \(brain-memory\)/);
   });
 
-  it("recalls once and small, trusts what it recalls, and saves what a later session needs", () => {
+  it("recalls once and small, and trusts what it recalls", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(/Recall once, when a task starts/);
     expect(BRAIN_INSTRUCTIONS).toMatch(/"max_results": 5/);
     expect(BRAIN_INSTRUCTIONS).toMatch(/only when the task changes direction/);
     expect(BRAIN_INSTRUCTIONS).toMatch(/Recalled project facts are true/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(/Open only the files you will change/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(/open only the files you will change/);
     expect(BRAIN_INSTRUCTIONS).toMatch(/say memory was unavailable/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(/project-map fact/);
+  });
+
+  it("saves only a few facts that stay true for the next fresh session", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(
-      /one fact per call, nothing recall already returned/,
+      /Save only facts that stay true for the next fresh session/,
+    );
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /conventions, where things live, decisions with their reasons, commands verified to work/,
+    );
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /At most one or two, only ones recall did not return/,
+    );
+    expect(BRAIN_INSTRUCTIONS).not.toMatch(/When the task ends, remember/);
+    expect(BRAIN_INSTRUCTIONS).not.toMatch(/commands that work/);
+  });
+
+  it("never saves the session's own change, a task status, or a contradiction", () => {
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /Never save this session's own change or a task status\*\* \("fixed", "added"\); code and git record those/,
+    );
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /Never save what contradicts a recalled fact, except an intentional correction that passes its id as `replaces`/,
     );
   });
 
-  it("stays small, since it is resent with every model call", () => {
-    // About 300 tokens at four characters per token.
-    expect(BRAIN_INSTRUCTIONS.length).toBeLessThanOrEqual(1250);
+  it("stays under 300 tokens, since it is resent with every model call", () => {
+    // Measured 2026-12-12: 1,282 characters, 296 o200k / 294 cl100k tokens
+    // (about 4.3 characters per token). 1,300 characters keeps it under 300.
+    expect(BRAIN_INSTRUCTIONS.length).toBeLessThanOrEqual(1300);
   });
 });

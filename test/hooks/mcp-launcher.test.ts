@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -86,4 +86,37 @@ it("reuses the project-folder space on a second launch", () => {
     scrubbed: true,
   });
   expect(launch("")).toEqual(first);
+});
+
+it("passes the key's space inside a project of its own", () => {
+  mkdirSync(join(root, "project", ".brain"));
+  writeFileSync(join(root, "project", ".brain", "project"), '{"space":"approved"}');
+  expect(launch("approved")).toEqual({ space: "approved", scrubbed: true });
+});
+
+it("refuses to start in a project pinned to a space the key cannot reach", () => {
+  mkdirSync(join(root, "project", ".brain"));
+  writeFileSync(join(root, "project", ".brain", "project"), '{"space":"elsewhere"}');
+  const run = spawnSync(process.execPath, [launcher], {
+    cwd: join(root, "home"),
+    env: {
+      HOME: join(root, "home"),
+      PATH: [join(root, "bin"), process.env.PATH].join(delimiter),
+      TMPDIR: join(root, "temp"),
+      GIT_CEILING_DIRECTORIES: root,
+      CLAUDE_PROJECT_DIR: join(root, "project"),
+      CLAUDE_PLUGIN_DATA: join(root, "data"),
+      CLAUDE_PLUGIN_OPTION_BRAIN_URL: "http://localhost:8080",
+      CLAUDE_PLUGIN_OPTION_API_KEY: "fixture-key",
+      CLAUDE_PLUGIN_OPTION_SUBJECT: "fixture-user",
+      CLAUDE_PLUGIN_OPTION_BRAIN_SPACE: "approved",
+    },
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  expect(run.status).toBe(1);
+  expect(run.stdout).toBe("");
+  expect(run.stderr).toContain(
+    'pins space "elsewhere", but the key reaches only space "approved"',
+  );
 });

@@ -9,6 +9,10 @@
  *
  * `brain_url` is the one Brain both the hooks and the plugin's MCP server
  * talk to. It has no default: an unset URL means Brain is not configured.
+ *
+ * `brain_space` is the space a space key is bound to; connect sets it to the
+ * space it granted. Set, every session addresses that one space. Empty, the
+ * key must be a namespace key, and each project folder gets its own space.
  */
 
 import { homedir } from "node:os";
@@ -20,6 +24,7 @@ import { join } from "node:path";
  * @property {string} apiKey          the Brain API key; empty means the hooks do nothing
  * @property {string} backendUrl      base URL of the Brain HTTP API, without a trailing slash; "" when unset
  * @property {string | undefined} subject  the `subject` option; undefined derives one per user
+ * @property {string | undefined} space    the space the key is bound to; undefined routes by project folder
  * @property {string} dataDir         where logs, session state and jobs live
  * @property {boolean} debug          write a line per step to the log
  * @property {number} maxTokens       injection cap per prompt, both recall hooks together
@@ -84,6 +89,7 @@ export function loadConfig(env = process.env) {
       nonEmpty(env.CLAUDE_PLUGIN_OPTION_API_KEY) ?? nonEmpty(env.BRAIN_API_KEY) ?? "",
     backendUrl: backend.replace(/\/+$/, ""),
     subject: nonEmpty(env.CLAUDE_PLUGIN_OPTION_SUBJECT) ?? nonEmpty(env.BRAIN_SUBJECT),
+    space: nonEmpty(env.CLAUDE_PLUGIN_OPTION_BRAIN_SPACE) ?? nonEmpty(env.BRAIN_SPACE),
     dataDir:
       nonEmpty(env.CLAUDE_PLUGIN_DATA) ??
       join(homedir(), ".claude", "plugins", "data", "brain-hooks"),

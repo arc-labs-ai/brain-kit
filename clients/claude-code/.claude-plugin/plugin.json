@@ -35,7 +35,7 @@
     "api_key": {
       "type": "string",
       "title": "Brain API key",
-      "description": "A namespace key with space:create, from the dashboard under API Keys. Each project gets its own space in that namespace. The key never leaves this machine.",
+      "description": "Your Brain API key; `npx @brain-db/cli connect` sets it. A space key keeps all memory in the space named below; a namespace key with space:create gives each project its own space. The key never leaves this machine.",
       "required": true,
       "sensitive": true
     },
@@ -54,7 +54,7 @@
     "brain_space": {
       "type": "string",
       "title": "Brain space",
-      "description": "Fixed space for the Brain MCP server. Leave empty for project-folder routing.",
+      "description": "The space your key is bound to; the memory hooks and the MCP tools use it in every project. `npx @brain-db/cli connect` sets it. Leave empty only with a namespace key, which gives each project folder its own space.",
       "default": ""
     }
   },

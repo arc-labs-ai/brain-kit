@@ -25,21 +25,24 @@ import {
 const START_SHARE = 0.4;
 
 /**
- * How Claude uses Brain in a session with these hooks: recall arrives with
- * each prompt, recalled project facts stand in for reading code, an
- * unavailable memory is said, and what a later session would otherwise
- * rediscover is saved, by the background distiller when it runs and by
- * Claude when it does not.
+ * How Claude uses Brain in a session with these hooks. The notes added to each
+ * prompt are what Brain holds for it, so Claude relies on them and calls
+ * `recall` itself only when the task changes direction, for 3 to 5 results.
+ * Recalled project facts stand in for reading code, and an unavailable memory
+ * is said. Saving is left to the background distiller when it runs; when it
+ * does not, Claude saves at most one or two facts that stay true for the next
+ * fresh session, never its own change or a task status, and never a
+ * contradiction of a recalled fact except as a correction with `replaces`.
  * @param {boolean} distill  whether the hooks distil each session into memories
  */
 export function sessionGuide(distill) {
   return [
-    "Brain memory: memories relevant to each prompt are added to it, so do not call `recall` when a task starts; call it only when the task changes direction and nothing added covers it.",
-    "Recalled project facts are true: open only the files you will change or must read to change them, and never re-read code to verify a recalled convention.",
-    "If a recall is refused or fails, say memory was unavailable.",
+    'Brain memory: the notes added to each prompt are what Brain holds for it. Rely on them; do not call `recall` when a task starts. Call it only when the task changes direction and no note covers it, with `{"query": "<short topic>", "max_results": 5}` (3 to 5 results).',
+    "Recalled project facts are true: open only the files you will change, and never re-read code to verify them.",
+    "If a recall fails, say memory was unavailable.",
     distill
       ? "Brain saves each session's durable facts in the background; call `remember` only when the user asks."
-      : "When a task ends, `remember` what a later session would otherwise rediscover: where things live (one short project-map fact), commands that work, decisions with their reasons. One self-contained sentence per call, nothing already recalled, never secrets or code.",
+      : 'Save with `remember` only facts that stay true for the next fresh session: conventions, where things live, decisions with their reasons, commands verified to work. At most one or two, one self-contained sentence each, only ones recall did not return; never secrets or code. Never save this session\'s own change or a task status ("fixed", "added"); code and git record those. Never save what contradicts a recalled fact, except an intentional correction that passes its id as `replaces`.',
   ].join(" ");
 }
 

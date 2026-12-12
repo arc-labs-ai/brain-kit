@@ -4,21 +4,23 @@
  * The plugin's MCP server: brain-mcp on stdio, started with the same Brain,
  * key and subject the hooks use.
  *
- * The MCP child uses the configured fixed space when set, otherwise it uses
- * the project-folder resolver. The resolver uses the project containing
- * CLAUDE_PROJECT_DIR (or the working directory if unset) and falls back to the
- * user's personal space outside any project. It claims a project space for a
- * folder outside git because the MCP server may store into it.
+ * The MCP child addresses the space the hooks address for the project
+ * containing CLAUDE_PROJECT_DIR (or the working directory if unset). Under a
+ * space key (the `brain_space` option) that is the space the key is bound to.
+ * Under a namespace key it is the project's space, claimed for a folder
+ * outside git because the MCP server may store into it, and the user's
+ * personal space outside any project.
  *
- * Without a Brain URL or key it exits 1 with the reason on stderr, which
- * Claude Code shows as the server failing to start.
+ * Without a Brain URL or key, or in a project pinned to a space the key cannot
+ * reach, it exits 1 with the reason on stderr, which Claude Code shows as the
+ * server failing to start.
  */
 
 import { spawn } from "node:child_process";
 import {
   claimProjectSpace,
+  keySpaces,
   loadConfig,
-  personalSpace,
   resolveProject,
   resolveSubject,
 } from "../runtime/index.mjs";
@@ -36,14 +38,16 @@ if (cfg.backendUrl === "" || cfg.apiKey === "") {
 
 const home = process.env.HOME || undefined;
 const subject = resolveSubject(cfg.subject, { home });
-let space = process.env.CLAUDE_PLUGIN_OPTION_BRAIN_SPACE;
-if (!space?.trim()) {
-  const project = resolveProject(
-    { cwd: undefined, projectDir: process.env.CLAUDE_PROJECT_DIR || process.cwd() },
-    { dataDir: cfg.dataDir, home },
-  );
-  space = claimProjectSpace(project, cfg.dataDir) ?? personalSpace(subject);
+const project = resolveProject(
+  { cwd: undefined, projectDir: process.env.CLAUDE_PROJECT_DIR || process.cwd() },
+  { dataDir: cfg.dataDir, home },
+);
+const spaces = keySpaces(project, subject, cfg.space);
+if (spaces.refusal !== undefined) {
+  process.stderr.write(`brain: ${spaces.refusal}\n`);
+  process.exit(1);
 }
+const space = claimProjectSpace(spaces.project, cfg.dataDir) ?? spaces.personal;
 
 /** @type {NodeJS.ProcessEnv} */
 const env = { ...process.env };

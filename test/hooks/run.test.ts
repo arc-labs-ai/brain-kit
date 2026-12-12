@@ -234,19 +234,37 @@ describe("recall defaults", () => {
 });
 
 describe("session guide", () => {
-  it("tells Claude recall is automatic, to trust it and to say when memory is unavailable", () => {
+  it("tells Claude to rely on the injected notes, to trust them and to say when memory is unavailable", () => {
     for (const distill of [true, false]) {
       const g = sessionGuide(distill);
-      expect(g).toMatch(/do not call `recall` when a task starts/);
+      expect(g).toMatch(/the notes added to each prompt are what Brain holds for it/);
+      expect(g).toMatch(/Rely on them; do not call `recall` when a task starts/);
+      expect(g).toMatch(/only when the task changes direction and no note covers it/);
+      expect(g).toMatch(/"max_results": 5\}` \(3 to 5 results\)/);
       expect(g).toMatch(/Recalled project facts are true/);
       expect(g).toMatch(/say memory was unavailable/);
     }
   });
 
-  it("leaves remembering to the distiller when it runs, and to Claude when it does not", () => {
+  it("leaves remembering to the distiller when it runs", () => {
     expect(sessionGuide(true)).toMatch(/`remember` only when the user asks/);
-    expect(sessionGuide(false)).toMatch(/When a task ends, `remember`/);
-    expect(sessionGuide(false)).toMatch(/project-map fact/);
+    expect(sessionGuide(true)).not.toMatch(/Save with `remember`/);
+  });
+
+  it("without the distiller, saves only a few facts that stay true, never a status or a contradiction", () => {
+    const g = sessionGuide(false);
+    expect(g).toMatch(/only facts that stay true for the next fresh session/);
+    expect(g).toMatch(
+      /conventions, where things live, decisions with their reasons, commands verified to work/,
+    );
+    expect(g).toMatch(/At most one or two/);
+    expect(g).toMatch(/only ones recall did not return/);
+    expect(g).toMatch(
+      /Never save this session's own change or a task status \("fixed", "added"\); code and git record those/,
+    );
+    expect(g).toMatch(
+      /Never save what contradicts a recalled fact, except an intentional correction that passes its id as `replaces`/,
+    );
   });
 
   it("is given only when the session's recall answered", async () => {

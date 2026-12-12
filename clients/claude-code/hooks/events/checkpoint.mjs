@@ -86,11 +86,16 @@ function startDetachedWorker(jobPath) {
  * The ledger and queue identity of each space a session writes to: the
  * project by its registry entry (which stays the same once its space is
  * created) or else its slug or folder; no project target outside a project.
+ * Under a space key both are the one space the key is bound to.
  * @param {import("./context.mjs").SessionScope} scope
  * @returns {Record<import("../memory/index.mjs").SpaceKind, string | undefined>}
  */
 export function targetsOf(scope) {
   const p = scope.project;
+  if (p.source === "key") {
+    const one = `space:${scope.personal}`;
+    return { project: one, personal: one };
+  }
   const id = p.kind === "project" ? (p.registryKey ?? p.space ?? p.root) : undefined;
   return {
     project: id === undefined ? undefined : `project:${id}`,

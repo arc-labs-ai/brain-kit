@@ -489,7 +489,8 @@ export function activePluginFolder(
  * What the installed plugin lacks for a per-install Brain space, or
  * `undefined` when it has it. The CLI hands the plugin its granted space
  * through the `brain_space` option, so the manifest must declare that option
- * and pass it to the MCP server as `CLAUDE_PLUGIN_OPTION_BRAIN_SPACE`.
+ * and pass it to the MCP server as `CLAUDE_PLUGIN_OPTION_BRAIN_SPACE`; Claude
+ * Code exports it to the hooks itself.
  */
 function missingPluginSpace(bin: string, id: string): string | undefined {
   const folder = activePluginFolder(bin, id);
@@ -525,8 +526,9 @@ function pluginSpaceRemedy(missing: string, source: PluginSource): string {
 }
 
 /**
- * The plugin options carry the key, backend URL and optional fixed MCP space.
- * An empty space option lets the launcher use project-folder routing.
+ * The plugin options carry the key, backend URL and the space the key is
+ * bound to, which the memory hooks and the MCP launcher both address. An empty
+ * space option routes by project folder, which only a namespace key serves.
  *
  * `brain_url` is the only endpoint the plugin knows. Its memory hooks call
  * that gateway directly, and its MCP server is brain-mcp on stdio pointed at

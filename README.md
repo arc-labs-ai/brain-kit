@@ -408,15 +408,25 @@ Brain's public HTTP API directly.
 
 | plugin option | meaning |
 |---|---|
-| `api_key` | A **namespace** key with `space:create`. Each project gets its own space in that namespace, created on first use. A key bound to one space is refused, and the session says so |
+| `api_key` | The Brain key `brain connect` mints. A **space** key keeps every session's memory in the space `brain_space` names. A **namespace** key with `space:create` and an empty `brain_space` gives each project its own space, created on first use |
 | `brain_url` | The one Brain the plugin talks to, e.g. `https://api.arc-labs.ai`, or `http://127.0.0.1:8080` for the local stack (`connect --local` writes that). Required, no default. The hooks call it directly, and the plugin's MCP server is brain-mcp on stdio, started by `hooks/brain/mcp-server.mjs` against the same URL, so tools and hooks cannot reach different Brains |
-| `brain_space` | A fixed space slug the MCP launcher uses for every folder. Empty or blank keeps per-folder routing. `brain connect` writes this option. |
+| `brain_space` | The space the key is bound to. The hooks and the MCP launcher address it in every folder. `brain connect` writes this option. Empty or blank means per-folder routing, which only a namespace key can serve: a space key there is refused, and the session says to set this option |
 | `subject` | The user id every write and recall is filed under, so extraction can build entities about you. Empty means a hash of your git `user.email` (else of the OS user). The email itself is never sent |
 
 ### Which space
 
 Every request names its space with `X-Brain-Space` and its user with
-`X-Brain-Subject`. A session addresses two spaces:
+`X-Brain-Subject`.
+
+**With a space key** (`brain_space` set, as `brain connect` installs it) a
+session addresses that one space, for project and personal memory alike, in
+every folder, and recall queries it once. A project whose `.brain/project` pins
+a different space cannot be served by that key: the session shows
+`Brain memory is off: … pins space "x", but the key reaches only space "y"`,
+the MCP server refuses to start with the same reason, and nothing is stored.
+`/brain-pin` pins the key's space.
+
+**With a namespace key** (`brain_space` empty) a session addresses two spaces:
 
 - **The project space**, from the working directory:
   1. the nearest `.brain/project` file walking up, `{"space":"<slug>"}`. Commit
@@ -446,13 +456,14 @@ one space.
 | `UserPromptSubmit` | captures what the prompt asks to remember into its space, while recalling against the prompt from both spaces, and injects the top matches |
 | `Stop`, `PreCompact`, `SessionEnd` | queue a detached distiller that reads the new part of the transcript and stores its durable facts, each in the project or the personal space |
 
-`SessionStart` first gives Claude a guide of about 110 tokens, the plugin's
-counterpart of the block above. It says recall arrives with each prompt, so
-Claude calls `recall` only when a task changes direction, that recalled project
-facts are true and stand in for reading code, and that an unavailable memory is
-said. With distillation on, the distiller saves what a later session would
-otherwise rediscover; with `BRAIN_HOOKS_DISTILL=off` the guide asks Claude to
-`remember` it at the end of a task. A session whose recall failed gets no guide.
+`SessionStart` first gives Claude a short guide, the plugin's counterpart of
+the block above. It says the notes injected with each prompt are what Brain
+holds for it, so Claude relies on them and calls `recall` only when the task
+changes direction, with 3–5 results; that recalled project facts are true and
+stand in for reading code; and that an unavailable memory is said. With
+distillation on, the distiller saves what a later session needs; with
+`BRAIN_HOOKS_DISTILL=off` the guide carries the same save rules as the block
+above. A session whose recall failed gets no guide.
 
 The injected blocks are `Standing memory from Brain …` or `Relevant memory from
 Brain …` for the project and `Your personal memory from Brain …`, each a list
@@ -485,7 +496,8 @@ What the hooks guarantee:
   `BRAIN_HOOKS_CHILD=1` and `--settings {"disableAllHooks":true}`, and with no
   tools, MCP servers, CLAUDE.md or auto memory.
 - **A missing space is created by the gateway.** A namespace key with
-  `space:create` creates the named space on its first use.
+  `space:create` creates the named space on its first use. A space key never
+  needs to: its space exists when the key is minted.
 
 | variable | effect |
 |---|---|

@@ -6,11 +6,14 @@
  *
  * A client addresses two spaces: the session's project and the user's
  * personal space. Every call goes to exactly one of them, named by
- * `X-Brain-Space`, and carries the user as `X-Brain-Subject`. The key is a
- * namespace key, so the gateway creates a space on first use. A folder
- * outside git gets its project space the first time something is stored
- * there; until then project recall answers nothing without a call. Every call
- * shares one deadline, passed to the SDK as the call's abort signal.
+ * `X-Brain-Space`, and carries the user as `X-Brain-Subject`. Under a space
+ * key both are the space the key is bound to. Under a namespace key the
+ * gateway creates a space on first use, and a folder outside git gets its
+ * project space the first time something is stored there; until then project
+ * recall answers nothing without a call. A client built with a `refusal` (the
+ * key cannot reach this project's space) refuses every call with it, without
+ * touching the network. Every call shares one deadline, passed to the SDK as
+ * the call's abort signal.
  *
  * A busy Brain (503 or 429 with `Retry-After`) is not an outage: the call is
  * sent again after the server's wait, at most `MAX_ATTEMPTS` times and only
@@ -113,11 +116,14 @@ function sleep(ms, signal) {
 /** Gateway codes that mean the key cannot serve this plugin, with what to do. */
 const REFUSALS = /** @type {Record<string, string>} */ ({
   "scope.space_forbidden":
-    "the key is bound to one space; Claude Code needs a namespace key, which picks a space per project",
+    "the key is bound to one space; set the plugin's brain_space option to that space (`npx @brain-db/cli connect` does)",
   "space.not_found":
-    "the key may not create spaces; mint a namespace key with space:create",
+    "this project's space does not exist and the key may not create it; set the plugin's brain_space option to a space the key reaches",
   "space.limit_reached": "the namespace has reached its space limit",
 });
+
+/** The code of a call refused because the key cannot reach the project's space. */
+const UNREACHABLE_SPACE = "scope.space_unreachable";
 
 /**
  * @param {unknown} e
@@ -128,6 +134,7 @@ function outageOf(e, host) {
   if (e instanceof BrainHttpError) {
     if (e.code === "brain.unconfigured")
       return { kind: "unconfigured", detail: e.message };
+    if (e.code === UNREACHABLE_SPACE) return { kind: "refused", detail: e.message };
     if (e.status === 401)
       return { kind: "refused", detail: `${host} rejected the API key` };
     const fix = REFUSALS[e.code];
@@ -149,6 +156,7 @@ function outageOf(e, host) {
 
 /**
  * @param {object} opts
+ * @param {string} [opts.refusal]               why the key cannot reach this project's space
  * @param {string} opts.baseUrl                 "" when no Brain is configured
  * @param {string} opts.apiKey
  * @param {string} opts.subject                 the `X-Brain-Subject` user id
@@ -204,6 +212,11 @@ export function createBrainClient(opts) {
     const waiting = opts.health?.blocked();
     if (waiting) {
       throw new BrainHttpError(0, "brain.unavailable", `skipped: ${waiting.detail}`);
+    }
+    if (opts.refusal !== undefined) {
+      const refused = new BrainHttpError(0, UNREACHABLE_SPACE, opts.refusal);
+      opts.health?.trip({ kind: "refused", detail: opts.refusal });
+      throw refused;
     }
     /** @type {(BrainHttpError & { retryAfterMs: number }) | undefined} */
     let busy;

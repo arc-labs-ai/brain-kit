@@ -20,6 +20,12 @@
  * Every user also has a personal space, `me-<hash of the subject>`, for
  * preferences and conventions that hold across projects.
  *
+ * That routing needs a namespace key, which may address and create any space
+ * in its namespace. A space key reaches only the space it is bound to, named
+ * by the `brain_space` option: every session addresses that one space, for
+ * project and personal memory alike, in any folder. A project pinned to
+ * another space cannot be served by such a key, and is refused by name.
+ *
  * The subject is one stable id per user, sent with every write and recall so
  * extraction can attach entities to someone: the `subject` option when set,
  * else a hash of the git `user.email`, else a hash of the OS user name. An
@@ -53,7 +59,8 @@ const MAX_SLUG = 63;
  * @property {string | undefined} space  the project's slug; undefined until a
  *   folder outside git first stores something, and always for "none"
  * @property {string} label              a human name for prompts and headings
- * @property {"pin" | "remote" | "commit" | "local" | "none"} source
+ * @property {"pin" | "remote" | "commit" | "local" | "key" | "none"} source
+ *   "key" when the space is the one a space key is bound to
  * @property {string} [registryKey]      the registry entry, when not pinned
  * @property {string} [root]             where a pin file for this project goes
  */
@@ -360,6 +367,43 @@ export function claimProjectSpace(scope, dataDir, now = Date.now()) {
       .replace(/[^a-z0-9]+$/, "") || "dir";
   scope.space = claimLocalSpace(dataDir, scope.registryKey, name, now);
   return scope.space;
+}
+
+/**
+ * @typedef {object} KeySpaces
+ * @property {ProjectScope} project      the project, addressed in the space the key reaches
+ * @property {string} personal           the space personal memory goes to
+ * @property {string} [refusal]          set when the key cannot reach this project's space
+ */
+
+/**
+ * The spaces a session addresses with its key. With no bound space (a
+ * namespace key) they are the folder's project space and `subject`'s personal
+ * space. With a bound space (a space key) both are that space, and the project
+ * keeps its label; a project pinned to another space gets a `refusal` instead,
+ * because the key cannot reach the space the pin names.
+ * @param {ProjectScope} project
+ * @param {string} subject
+ * @param {string | undefined} bound  the space the key is bound to
+ * @returns {KeySpaces}
+ */
+export function keySpaces(project, subject, bound) {
+  if (bound === undefined) return { project, personal: personalSpace(subject) };
+  const scope = /** @type {ProjectScope} */ ({
+    kind: "project",
+    space: bound,
+    label: project.kind === "project" ? project.label : bound,
+    source: "key",
+    ...(project.root === undefined ? {} : { root: project.root }),
+  });
+  if (project.source === "pin" && project.space !== bound) {
+    return {
+      project: scope,
+      personal: bound,
+      refusal: `${join(project.root ?? "", PIN_FILE)} pins space "${project.space}", but the key reaches only space "${bound}". Connect with a key for "${project.space}", or remove the pin`,
+    };
+  }
+  return { project: scope, personal: bound };
 }
 
 /**

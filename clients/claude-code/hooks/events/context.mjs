@@ -10,7 +10,7 @@ import { createBrainClient } from "../brain/index.mjs";
 import { estimateTokens, renderRecall } from "../memory/index.mjs";
 import {
   claimProjectSpace,
-  personalSpace,
+  keySpaces,
   resolveProject,
   resolveSubject,
   sessionHealth,
@@ -43,8 +43,9 @@ import {
 /**
  * @typedef {object} SessionScope
  * @property {import("../runtime/index.mjs").ProjectScope} project
- * @property {string} personal   the user's personal space
+ * @property {string} personal   the user's personal space; the project's own space under a space key
  * @property {string} subject
+ * @property {string} [refusal]  why the key cannot serve this project; every call is refused with it
  */
 
 /** @type {Map<string, SessionScope>} */
@@ -53,7 +54,8 @@ const scopes = new Map();
 /**
  * The spaces and subject a hook addresses: the project containing the
  * session's working directory (else `CLAUDE_PROJECT_DIR`) and the user's
- * personal space. Resolved once per process for each directory.
+ * personal space, or, under a space key, the one space the key is bound to.
+ * Resolved once per process for each directory.
  * @param {HookInput} input
  * @param {Deps} deps
  * @returns {SessionScope}
@@ -67,6 +69,7 @@ export function scopeOf(input, deps) {
     where.projectDir,
     home,
     deps.cfg.subject,
+    deps.cfg.space,
     deps.cfg.dataDir,
   ].join("\0");
   const known = scopes.get(key);
@@ -77,7 +80,7 @@ export function scopeOf(input, deps) {
     home,
     now: deps.now?.(),
   });
-  const scope = { project, personal: personalSpace(subject), subject };
+  const scope = { ...keySpaces(project, subject, deps.cfg.space), subject };
   scopes.set(key, scope);
   return scope;
 }
@@ -153,6 +156,7 @@ export function sessionNotice(input, deps) {
 export function client(deps, timeoutMs = deps.cfg.timeoutMs, input = {}) {
   const scope = scopeOf(input, deps);
   return createBrainClient({
+    refusal: scope.refusal,
     baseUrl: deps.cfg.backendUrl,
     apiKey: deps.cfg.apiKey,
     subject: scope.subject,
@@ -176,9 +180,9 @@ function sameText(text) {
 }
 
 /**
- * Recall `query` from the project and the personal space in parallel. A
- * personal memory repeating a project memory (same id or same text) is
- * dropped. A failed space contributes nothing and is logged, and `failed`
+ * Recall `query` from the project and the personal space in parallel, or
+ * once when both are the same space (a space key). A personal memory
+ * repeating a project memory (same id or same text) is dropped. A failed space contributes nothing and is logged, and `failed`
  * says so; a space Brain stayed busy for is skipped, and the client has
  * already logged it once.
  * @param {import("../brain/index.mjs").BrainClient} brain
@@ -187,9 +191,13 @@ function sameText(text) {
  * @param {import("../runtime/index.mjs").Logger} log
  */
 export async function recallSpaces(brain, query, maxResults, log) {
+  const spaces = brain.spaces();
+  const oneSpace = spaces.project !== undefined && spaces.project === spaces.personal;
   const [project, personal] = await Promise.allSettled([
     brain.recall(query, maxResults, { space: "project" }),
-    brain.recall(query, maxResults, { space: "personal" }),
+    oneSpace
+      ? Promise.resolve([])
+      : brain.recall(query, maxResults, { space: "personal" }),
   ]);
   let failed = false;
   for (const [name, r] of /** @type {const} */ ([
