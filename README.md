@@ -356,7 +356,26 @@ bound to one. The skills tell the agent:
   `materialize_directives` and `list_spaces` read the namespace store, so the
   agent does not rely on them for a space.
 
-## Automatic memory in Claude Code
+## Automatic memory in the other clients
+
+Only Claude Code has hooks. Everywhere else the agent uses Brain when the model
+decides to, and a skill loads only when its description matches the task. So
+connect also writes one short block, about 120 tokens read once per session,
+into the user-level instructions file of each configured client that reads one:
+recall before answering from earlier work, remember what a later session needs,
+store a correction when the user gives one.
+
+| Client | File | |
+|---|---|---|
+| Codex CLI | `$CODEX_HOME/AGENTS.md`, or `AGENTS.override.md` when that exists (Codex reads it in place of `AGENTS.md`) | |
+| Gemini CLI | `~/.gemini/GEMINI.md` | |
+| Copilot CLI | `$COPILOT_HOME/copilot-instructions.md` (`~/.copilot`) | |
+| Cursor, Windsurf, VS Code, Zed, Cline, Warp | none written | the skills only |
+
+The block sits between `<!-- brain:start -->` and `<!-- brain:end -->` markers
+and is the only text connect writes in those files; `disconnect` removes it, and
+the file too when nothing else is left in it.
+
 
 The Claude Code plugin also ships hooks (`clients/claude-code/hooks/hooks.json`),
 so recall and storing happen without the agent deciding to do them. They call

@@ -27,7 +27,9 @@ import {
   type ServerSpec,
   detect,
   installForConnect,
+  installInstructions,
   installSkills,
+  instructionsFile,
   knownIds,
   packageSkills,
   resolveClients,
@@ -243,6 +245,25 @@ export async function connect(options: ConnectOptions): Promise<number> {
         skill.detail,
       );
     }
+  }
+
+  // A client with no hooks uses Brain only when the model decides to. One that
+  // reads a user-level instructions file every session gets the standing
+  // instruction to recall and remember, once per file.
+  const files = new Set(
+    present
+      .filter(
+        (client) => options.dryRun || configured.some((o) => o.client.id === client.id),
+      )
+      .flatMap((client) => instructionsFile(client.id) ?? []),
+  );
+  for (const file of files) {
+    const written = installInstructions(file, options.dryRun);
+    item(
+      written.status === "failed" ? "fail" : written.status === "skipped" ? "skip" : "ok",
+      "instructions",
+      written.detail,
+    );
   }
 
   // A client that takes skills only as uploads gets the archives built; the

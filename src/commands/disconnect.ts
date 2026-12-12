@@ -47,6 +47,7 @@ import {
   MARKETPLACE,
   type Removal,
   SERVER_NAME,
+  allInstructionFiles,
   allSkillDirs,
   backupPath,
   bearerOf,
@@ -55,6 +56,7 @@ import {
   knownIds,
   ownsEntry,
   readServer,
+  removeInstructions,
   removeMarketplace,
   removeSkillArchives,
   removeSkills,
@@ -172,6 +174,16 @@ export async function disconnect(options: DisconnectOptions): Promise<number> {
         skill.detail,
       );
     }
+  }
+
+  for (const file of allInstructionFiles()) {
+    const removed = removeInstructions(file, options.dryRun);
+    if (!removed) continue;
+    item(
+      removed.status === "failed" ? "fail" : removed.status === "skipped" ? "skip" : "ok",
+      "instructions",
+      removed.detail,
+    );
   }
 
   if (options.dryRun) {

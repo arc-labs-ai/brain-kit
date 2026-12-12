@@ -76,6 +76,14 @@ export {
 } from "./run.js";
 
 export {
+  allInstructionFiles,
+  type InstructionResult,
+  installInstructions,
+  instructionsFile,
+  removeInstructions,
+} from "./instructions.js";
+
+export {
   bundledSkillsDir,
   installSkills,
   installedSkills,
