@@ -39,7 +39,10 @@ function seedConfig(path: string, contents: string | Buffer = original) {
 }
 
 function brainEntry(path: string) {
-  return getStaticTOMLValue(parseTOML(readFileSync(path, "utf8"))).mcp_servers.brain;
+  const { tools: _tools, ...entry } = getStaticTOMLValue(
+    parseTOML(readFileSync(path, "utf8")),
+  ).mcp_servers.brain;
+  return entry;
 }
 
 describe.skipIf(process.platform === "win32")("Codex install", () => {

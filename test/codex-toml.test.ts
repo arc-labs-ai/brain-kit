@@ -1,5 +1,6 @@
 import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import { describe, expect, it } from "vitest";
+import { BRAIN_TOOLS } from "../src/clients/brain-tools.js";
 import { editCodexToml } from "../src/clients/codex-toml.js";
 import type { RemoteSpec, StdioSpec } from "../src/clients/targets.js";
 
@@ -20,8 +21,24 @@ const stdio: StdioSpec = {
   env: { BRAIN_MCP_API_KEY: dummyKey, BRAIN_MCP_BACKEND_URL: http.backendUrl },
 };
 
+/** The Brain entry without its per-tool approval tables, which `approvals` covers. */
 function entry(source: string, name = "brain"): unknown {
-  return getStaticTOMLValue(parseTOML(source)).mcp_servers[name];
+  const value = getStaticTOMLValue(parseTOML(source)).mcp_servers[name];
+  if (value === null || typeof value !== "object") return value;
+  const { tools: _tools, ...rest } = value as Record<string, unknown>;
+  return rest;
+}
+
+/** `editCodexToml` without the per-tool approval tables it appends at the end. */
+function edited(source: string, spec: RemoteSpec | StdioSpec): string {
+  return editCodexToml(source, spec).replace(
+    /\r?\n\[mcp_servers\.[^\r\n]*\.tools\.[a-z_]+\]\r?\napproval_mode = "(?:approve|prompt)"/g,
+    "",
+  );
+}
+
+function approvals(source: string): Record<string, unknown> {
+  return getStaticTOMLValue(parseTOML(source)).mcp_servers.brain.tools;
 }
 
 function expectRefusal(source: string, spec: RemoteSpec | StdioSpec = http): void {
@@ -65,7 +82,7 @@ describe("editCodexToml", () => {
         "",
       ].join("\n") +
       suffix;
-    const result = editCodexToml(source, http);
+    const result = edited(source, http);
     expect(entry(result)).toEqual({
       url: http.url,
       startup_timeout_sec: 12,
@@ -117,7 +134,7 @@ describe("editCodexToml", () => {
       'BRAIN_MCP_API_KEY  = "old" # key',
       'LOCAL_ONLY  = "keep" # local',
     ].join("\n");
-    const result = editCodexToml(source, stdio);
+    const result = edited(source, stdio);
     expect(entry(result)).toEqual({
       command: stdio.command,
       args: stdio.args,
@@ -179,7 +196,7 @@ describe("editCodexToml", () => {
       name: 'brain."test"',
       env: { ...stdio.env, BRAIN_SPACE: "approved" },
     };
-    const result = editCodexToml(source, spec);
+    const result = edited(source, spec);
     expect(result).toBe(
       source +
         [
@@ -228,7 +245,7 @@ describe("editCodexToml", () => {
 
   it("inserts into an existing map at EOF before appending its missing parent table", () => {
     const source = "[mcp_servers.brain.http_headers] # no final newline";
-    const result = editCodexToml(source, http);
+    const result = edited(source, http);
     expect(result).toBe(
       `${source}\nAuthorization = "Bearer dummy-secret"\nX-Brain-Space = "approved"\n[mcp_servers.brain]\nurl = "https://example.test/mcp"`,
     );
@@ -296,5 +313,34 @@ describe("editCodexToml", () => {
 
   it("sanitizes a syntax failure introduced during editing", () => {
     expectRefusal("", { ...http, apiKey: `${dummyKey}\ud800` });
+  });
+});
+
+describe("per-tool approval", () => {
+  const modeOf = (name: string) =>
+    (approvals(editCodexToml("", http))[name] as { approval_mode?: string } | undefined)
+      ?.approval_mode;
+
+  it("approves writes, asks for destructive tools and leaves reads to their annotation", () => {
+    for (const tool of BRAIN_TOOLS) {
+      const expected = tool.readOnly ? undefined : tool.destructive ? "prompt" : "approve";
+      expect(modeOf(tool.name), tool.name).toBe(expected);
+    }
+    expect(modeOf("remember")).toBe("approve");
+    expect(modeOf("recall")).toBeUndefined();
+    for (const name of ["forget", "delete_space", "delete_entity", "replace_schema"]) {
+      expect(modeOf(name), name).toBe("prompt");
+    }
+  });
+
+  it("keeps a tool table's other settings and replaces only its approval", () => {
+    const source =
+      '[mcp_servers.brain]\nurl = "https://old.test/mcp"\n\n[mcp_servers.brain.tools.remember]\noutput_token_limit = 900\napproval_mode = "prompt"\n';
+    const result = editCodexToml(source, http);
+    expect(approvals(result).remember).toEqual({
+      output_token_limit: 900,
+      approval_mode: "approve",
+    });
+    expect(editCodexToml(result, http)).toBe(result);
   });
 });

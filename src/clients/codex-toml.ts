@@ -1,4 +1,5 @@
 import { type AST, parseTOML } from "toml-eslint-parser";
+import { BRAIN_TOOLS, type BrainTool } from "./brain-tools.js";
 import type { ServerSpec } from "./targets.js";
 
 type Path = (string | number)[];
@@ -289,9 +290,31 @@ function editDocument(source: string, spec: ServerSpec): string {
     }
     env.flush();
   }
+  for (const tool of BRAIN_TOOLS) {
+    const mode = approvalMode(tool);
+    if (mode === undefined) continue;
+    const toolPath = [...path, "tools", tool.name];
+    const table = new TableEdits(edits, explicitTable(index, toolPath), toolPath);
+    table.set("approval_mode", basicString(mode));
+    table.flush();
+  }
   const result = edits.apply();
   parseTOML(result);
   return result;
+}
+
+/**
+ * Codex's approval for one Brain tool, or undefined to keep Codex's default.
+ *
+ * Codex's default (`auto`) runs a tool annotated `readOnlyHint` without asking,
+ * and asks for any other tool unless it is annotated neither destructive nor
+ * open-world. Brain's write tools carry no `openWorldHint`, so without an
+ * override every write asks, and `codex exec`, which cannot ask, cancels it.
+ * A non-destructive write is approved; a destructive one always asks.
+ */
+function approvalMode(tool: BrainTool): "approve" | "prompt" | undefined {
+  if (tool.readOnly) return undefined;
+  return tool.destructive ? "prompt" : "approve";
 }
 
 /**

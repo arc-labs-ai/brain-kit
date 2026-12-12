@@ -94,7 +94,7 @@ are invisible until something quietly fails:
 | Client | How it is configured |
 |---|---|
 | Claude Code | The **plugin**, which carries the server *and* the skills. The key goes in your OS keychain. |
-| Codex CLI | Updates the Brain entry in `config.toml` under `CODEX_HOME` (default `~/.codex`) with owner-only permissions. Hosted installs use static HTTP headers on Codex 0.47.0 and later. Older or unrecognized versions use stdio. |
+| Codex CLI | Updates the Brain entry in `config.toml` under `CODEX_HOME` (default `~/.codex`) with owner-only permissions. Hosted installs use static HTTP headers on Codex 0.47.0 and later. Older or unrecognized versions use stdio. It also writes a per-tool `approval_mode` (see [Codex approval](#codex-approval)). |
 | Cursor, Windsurf, Warp | `{ "url": …, "headers": { "Authorization": … } }` under `mcpServers`, written `0600`. |
 | Zed | The same shape, under **`context_servers`**. Its `settings.json` is JSONC and ships with a comment header, so it is edited as text, not reserialised. |
 | Cline | `{ "type": "streamableHttp", "url": …, "headers": … }`. Omit `type` and Cline picks its **legacy SSE** transport, which Brain does not speak. |
@@ -113,6 +113,30 @@ name is `--machine` when given; otherwise the name you gave the computer (macOS
 `ComputerName`), else the hostname without `.local`. A hostname built from a
 MAC address (`Unknown_76:45:47:…`, what macOS reports when DHCP supplies no
 name) is never used; the fallback is `<user>'s machine`.
+
+### Codex approval
+
+Codex decides per MCP tool whether to ask before calling it
+(`mcp_servers.<id>.tools.<tool>.approval_mode`, values `auto`, `prompt`,
+`writes`, `approve`: <https://learn.chatgpt.com/docs/config-file/config-reference>).
+Its default, `auto`, runs a tool annotated `readOnlyHint` without asking and asks
+for any other tool unless it is annotated neither destructive nor open-world
+(`requires_mcp_tool_approval` in `codex-rs/core/src/mcp_tool_call.rs` at
+`rust-v0.175.0`). Brain's write tools carry no `openWorldHint`, so every write
+asked, and `codex exec`, which cannot ask, cancelled it with "interactive approval
+is unavailable in exec mode".
+
+connect writes one `[mcp_servers.brain.tools.<tool>]` table per Brain tool that
+is not read-only, from the annotations brain-mcp registers:
+
+| the tool's annotations | `approval_mode` | in `codex exec` |
+|---|---|---|
+| `readOnlyHint` (`recall`, `whoami`, `list_*` …) | none written; Codex's `auto` runs it | runs |
+| a write, not `destructiveHint` (`remember`, `create_entity`, `link` …) | `approve` | runs |
+| `destructiveHint` (`forget`, `delete_*`, `merge_entities`, `replace_schema` …) | `prompt` | cancelled; ask in an interactive session |
+
+A destructive tool is never auto-approved. Other settings in a tool's table,
+such as `output_token_limit`, are kept.
 
 ### Dry run
 
