@@ -34,9 +34,10 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"require('fs').chmodSync('dist/bin.js', 0o755)\"",
+    "build": "node scripts/build-tool-index.mjs --check && tsc -p tsconfig.json && node -e \"require('fs').chmodSync('dist/bin.js', 0o755)\"",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
+    "tools:index": "node scripts/build-tool-index.mjs",
     "prepublishOnly": "npm run build",
     "pretest": "npm run build",
     "test": "vitest run",

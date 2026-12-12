@@ -9,7 +9,8 @@ Brain is a memory database reached through the `brain` MCP server. It stores
 what you give it in a **space**, extracts typed facts from it, and `recall`
 returns the stored memories that best match a question.
 
-The server exposes **58 tools**. Most sessions need five of them. The rest
+The server exposes **<!--tools:http-->55<!--/tools--> tools** (a local stdio server adds
+<!--tools:stdio-only-->3<!--/tools--> provider-key tools). Most sessions need five of them. The rest
 exist for work this skill names at the end — reach for them deliberately, not
 by default.
 
@@ -139,17 +140,17 @@ resolves to nothing. Pass back exactly what the tool returned.
 
 ## The rest of the surface
 
-This skill covers 9 of 58 tools. The other 49 are grouped by the job they
+This skill covers <!--tools:brain-memory-->9<!--/tools--> tools. The others are grouped by the job they
 do, each with its own skill that loads only when that work comes up:
 
 | when the work is | skill | tools |
 |---|---|---|
-| people, systems, projects as **typed objects** with relationships — "who is X", "how are X and Y connected", duplicate names | `brain-entities` | 15 |
-| a claim is **wrong, outdated or disputed**; where a fact came from; what changed and when | `brain-knowledge` | 11 |
-| declaring the **types** this space uses, and what reads new writes | `brain-schema` | 7 |
-| which space this is, why a recall came back empty, provider keys, sessions | `brain-workspace` | 16 |
+| people, systems, projects as **typed objects** with relationships — "who is X", "how are X and Y connected", duplicate names | `brain-entities` | <!--tools:brain-entities-->15<!--/tools--> |
+| a claim is **wrong, outdated or disputed**; where a fact came from; what changed and when | `brain-knowledge` | <!--tools:brain-knowledge-->11<!--/tools--> |
+| declaring the **types** this space uses, and what reads new writes | `brain-schema` | <!--tools:brain-schema-->7<!--/tools--> |
+| which space this is, why a recall came back empty, provider keys, sessions | `brain-workspace` | <!--tools:brain-workspace-->16<!--/tools--> |
 
-A full one-line index of all 58 is in
+A full one-line index of every tool is in
 [references/tool-index.md](references/tool-index.md) — read it when you need
 to know whether a capability exists at all, or whether it works on a space.
 

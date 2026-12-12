@@ -163,7 +163,7 @@ against them, and counts the tools that come back**:
                          knowledge of when to use them
 
   server
-    ✓ handshake          brain-mcp 0.4.3 answered with 58 tools — https://mcp.arc-labs.ai/mcp
+    ✓ handshake          brain-mcp 0.4.3 answered with 55 tools — https://mcp.arc-labs.ai/mcp
 
   verdict
     Working. Every client on this machine is set up.
@@ -273,29 +273,33 @@ shared skills for whatever else reads them.
 ## The skills
 
 An MCP server is tools. A tool surface with no skill beside it is one an agent
-picks wrongly from — **58 tool definitions load on every turn**, and without
-guidance the agent reaches for `list_memories` when it meant `recall`, or never
-discovers the 49 tools outside the core loop.
+picks wrongly from — **<!--tools:http-->55<!--/tools--> tool definitions load on every turn** from a hosted
+server (<!--tools:stdio-->58<!--/tools--> from a local stdio one), and without guidance the agent
+reaches for `list_memories` when it meant `recall`, or never discovers the tools
+outside the core loop.
 
 So the skills are the other half of the product, and they are organised by the
 **work** rather than by the server's file layout:
 
 | skill | the work | tools |
 |---|---|---|
-| `brain-memory` | the core loop — store, recall, correct a fact, and what is refused on a space. The entry point, and it carries a map of everything else | 9 |
-| `brain-entities` | people, services, repositories as typed objects with relationships. "Who is X", "how are X and Y connected", avoiding duplicates | 15 |
-| `brain-knowledge` | a claim is wrong, outdated or disputed. Provenance and corrections | 11 |
-| `brain-schema` | declaring the types a workspace uses, and what reads new writes | 7 |
-| `brain-workspace` | which space this is, why a recall came back empty, provider keys, sessions, what a query did | 16 |
+| `brain-memory` | the core loop — store, recall, correct a fact, and what is refused on a space. The entry point, and it carries a map of everything else | <!--tools:brain-memory-->9<!--/tools--> |
+| `brain-entities` | people, services, repositories as typed objects with relationships. "Who is X", "how are X and Y connected", avoiding duplicates | <!--tools:brain-entities-->15<!--/tools--> |
+| `brain-knowledge` | a claim is wrong, outdated or disputed. Provenance and corrections | <!--tools:brain-knowledge-->11<!--/tools--> |
+| `brain-schema` | declaring the types a workspace uses, and what reads new writes | <!--tools:brain-schema-->7<!--/tools--> |
+| `brain-workspace` | which space this is, why a recall came back empty, provider keys, sessions, what a query did | <!--tools:brain-workspace-->16<!--/tools--> |
 
 Only the name and description of each are loaded at startup — about **985
 tokens**, the price of the agent knowing the whole surface exists. A skill's
 body is paid only when that work comes up, and
-`skills/brain-memory/references/tool-index.md` — a one-line entry for all 58 —
+`skills/brain-memory/references/tool-index.md` — a one-line entry for every tool —
 only when the agent needs to know whether a capability exists at all.
 
-That index is **generated** from the server's own `registerTool` calls by
-`scripts/build-tool-index.py`, which also prints the per-skill counts above.
+That index, the tool counts in this README and the skills, and
+`src/clients/brain-tools.ts` (each tool's annotations, for Codex approval) are
+**generated** by `scripts/build-tool-index.mjs` from the tools the installed
+`@brain-db/mcp` registers, once as a stdio server and once as an HTTP server.
+`npm run build` runs it with `--check` and fails when any of them is stale.
 A tool renamed in the server and not in the index is worse than no index: it
 sends the agent looking for something gone. Each entry carries the server's
 own "Refused on a created space" note, and the generator adds what brain-db

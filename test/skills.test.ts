@@ -125,10 +125,10 @@ describe("the tool index", () => {
   /**
    * Cross-repo, so nothing here can prove the index matches the live server —
    * only that it is internally consistent. Freshness comes from re-running
-   * `scripts/build-tool-index.py`.
+   * `scripts/build-tool-index.mjs`.
    */
   it("agrees with its own count", () => {
-    const claimed = Number(/\*\*(\d+) tools\.\*\*/.exec(body())?.[1]);
+    const claimed = Number(/, (\d+) in all\./.exec(body())?.[1]);
     const listed = [...body().matchAll(/^- \*\*`([a-z_]+)`\*\*/gm)].length;
     expect(claimed).toBe(listed);
   });
@@ -182,7 +182,7 @@ describe("the tool index", () => {
     );
     expect(
       [...serverNames].filter((name) => !indexNames.has(name)).sort(),
-      "the tool index is stale — re-run scripts/build-tool-index.py",
+      "the tool index is stale — re-run scripts/build-tool-index.mjs",
     ).toEqual([]);
     expect(
       [...indexNames].filter((name) => !serverNames.has(name)).sort(),

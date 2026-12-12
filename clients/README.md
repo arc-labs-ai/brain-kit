@@ -28,5 +28,5 @@ platform and `core.symlinks` allow it; on a Windows checkout without developer
 mode the link may land as a text file holding a path, and the plugin's skills
 would not load. Verified working on macOS from a marketplace clone. If that
 becomes a real complaint, the fallback is a generated copy plus a test that it
-matches — the pattern `scripts/build-tool-index.py` already uses — not a
+matches — the pattern `scripts/build-tool-index.mjs` already uses — not a
 hand-maintained second copy.
