@@ -120,12 +120,17 @@ When the user says a stored memory is wrong:
 
 1. Find the wrong memory (`recall` or `list_memories`) and read what else came
    back.
+   A recall hit may list near-duplicates of itself under `collapsed`; they
+   state the same wrong fact and go with it.
 2. **If a stored memory already states the right fact, `forget` the wrong one
-   by id and stop.** Writing the right fact again only adds a duplicate.
+   by id, and each of its `collapsed` ids, and stop.** Writing the right fact
+   again only adds a duplicate.
 3. Only if no memory states the right fact, `remember` it as one standalone
-   sentence with the wrong memory's id as `replaces`; the wrong one is
-   forgotten once the new one is stored. If a stored memory turns out to say
-   it already, nothing new is stored and the result names it as `existing`.
+   sentence with the wrong memory's id and its `collapsed` ids as `replaces`,
+   a list of up to 20 ids (`"replaces": ["<id>", ...]`; a single id is still a
+   list). Every listed memory is forgotten once the new one is stored. If a
+   stored memory turns out to say it already, nothing new is stored and the
+   result names it as `existing`.
 4. Leave a memory that is right in other respects and only implies the old
    fact.
 

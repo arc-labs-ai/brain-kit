@@ -38,8 +38,9 @@ Correct a claim on a space in these steps:
 1. Find the memory that states the wrong fact (`recall`, `list_memories` or
    the statement's evidence).
 2. If another memory already states the right fact, `forget` the wrong one by
-   id. Otherwise `remember` the right fact as one standalone sentence, with
-   `subject` (see `brain-memory`) and the wrong memory's id as `replaces`.
+   id, and each id recall listed under its `collapsed`. Otherwise `remember`
+   the right fact as one standalone sentence, with `subject` (see
+   `brain-memory`) and those ids as `"replaces": ["<id>", ...]`.
    State the fact, never that an earlier memory was wrong.
 3. Optionally, `create_statement` with the right memory's id as `evidence`.
 

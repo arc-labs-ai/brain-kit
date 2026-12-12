@@ -137,15 +137,18 @@ describe("the standing Brain instruction", () => {
   });
 
   it("corrects by forgetting, and writes a replacement only when none exists", () => {
-    expect(BRAIN_INSTRUCTIONS).toMatch(/A memory is wrong:\*\* `forget` it by id/);
     expect(BRAIN_INSTRUCTIONS).toMatch(
-      /only if no memory states the right fact, `remember` it with the wrong id as `replaces`/,
+      /Wrong memory:\*\* `forget` it and its `collapsed` ids/,
     );
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /if none states the right fact, `remember` it with `"replaces": \[ids\]`/,
+    );
+    expect(BRAIN_INSTRUCTIONS).not.toMatch(/wrong id as `replaces`/);
     expect(BRAIN_INSTRUCTIONS).toMatch(/Never write that earlier memories were wrong/);
   });
 
   it("stays near 350 tokens, since it is resent with every model call", () => {
-    // Measured 2026-12-12: 1,472 characters, 350 o200k / 350 cl100k tokens
+    // Measured 2026-12-12: 1,468 characters, 350 o200k / 350 cl100k tokens
     // (about 4.2 characters per token). 1,480 characters keeps it at 350.
     expect(BRAIN_INSTRUCTIONS.length).toBeLessThanOrEqual(1480);
   });

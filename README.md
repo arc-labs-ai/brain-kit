@@ -140,10 +140,11 @@ of each destructive tool:
 | every other destructive tool: `delete_space`, `delete_session`, `replace_schema`, `drop_schema_type`, `delete_llm_credential`, `delete_entity`, `merge_entities`, `update_entity` | `prompt` | cancelled; ask in an interactive session |
 
 The rule is blast radius. A user who tells an agent a memory is wrong has asked
-for that one memory to go, and `remember` with `replaces` already forgets one
-memory without asking, so `forget` gets the same mode. An operation that
-erases or rewrites a whole scope (a space, a session, the schema, the provider
-key) or an entity, which carries every claim and edge about it, always asks.
+for that memory to go, and `remember` with `replaces` already forgets the
+memories it lists without asking, so `forget` gets the same mode. An operation
+that erases or rewrites a whole scope (a space, a session, the schema, the
+provider key) or an entity, which carries every claim and edge about it, always
+asks.
 A destructive tool brain-mcp adds later asks until it is classified here
 (`SINGLE_RECORD_TOOLS` in `src/clients/codex-toml.ts`). Other settings in a
 tool's table, such as `output_token_limit`, are kept.
@@ -400,9 +401,10 @@ It asks the agent to:
   (conventions, where things live, decisions with their reasons) and only ones
   recall did not return; never its own change, a task status or a run's result
   ("tests passed"), which the code and git record;
-- when a memory is wrong, `forget` it by id, and `remember` the right fact with
-  `replaces` only when no memory already states it; never write text about
-  earlier memories being wrong.
+- when a memory is wrong, `forget` it and the near-duplicate ids recall lists
+  under `collapsed`; only when no memory already states the right fact,
+  `remember` it with those ids as `"replaces": ["<id>", ...]` instead; never
+  write text about earlier memories being wrong.
 
 It also says the connection picks the space and that the skills are for
 unusual work only, so a plain recall or remember needs no skill file.

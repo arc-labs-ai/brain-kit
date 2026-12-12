@@ -342,8 +342,12 @@ describe("correcting a memory", () => {
   it("forgets the wrong memory and writes a replacement only when none exists", () => {
     const guide = memoryGuide();
     expect(guide).toMatch(
-      /If a stored memory already states the right fact, `forget` the wrong one\s+by id and stop/,
+      /If a stored memory already states the right fact, `forget` the wrong one\s+by id, and each of its `collapsed` ids, and stop/,
     );
+    expect(guide).toMatch(
+      /`replaces`,\s+a list of up to 20 ids \(`"replaces": \["<id>", \.\.\.\]`/,
+    );
+    expect(guide).not.toMatch(/wrong memory's id as `replaces`/);
     expect(guide).toMatch(/Only if no memory states the right fact, `remember` it/);
     expect(guide).not.toMatch(
       /`remember` the corrected fact as a standalone statement that says what it\s+replaces/,
@@ -351,6 +355,7 @@ describe("correcting a memory", () => {
     expect(knowledgeGuide()).toMatch(
       /If another memory already states the right fact, `forget` the wrong one/,
     );
+    expect(knowledgeGuide()).toMatch(/those ids as `"replaces": \["<id>", \.\.\.\]`/);
   });
 
   it("never writes text about earlier memories being wrong", () => {

@@ -257,10 +257,13 @@ describe("session guide", () => {
         /what the user said beats what an agent recorded, even if older; ask if unclear/,
       );
       expect(g).not.toMatch(/later-dated|prefer the newer/);
-      expect(g).toMatch(/When the user says a memory is wrong, `forget` it by id/);
       expect(g).toMatch(
-        /only if no memory already states the right fact, `remember` it with the wrong one's id as `replaces`/,
+        /When the user says a memory is wrong, `forget` it and its `collapsed` ids/,
       );
+      expect(g).toMatch(
+        /only if no memory already states the right fact, `remember` it with `"replaces": \[those ids\]` instead/,
+      );
+      expect(g).not.toMatch(/wrong one's id as `replaces`/);
       expect(g).toMatch(/Never write that earlier memories were wrong/);
     }
   });

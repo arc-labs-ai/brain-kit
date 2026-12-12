@@ -21,9 +21,10 @@
  * session (conventions, where things live, decisions with their reasons) and
  * only ones recall did not return; never the session's own change, a task
  * status or a run's result, which the code and git record. A memory the user
- * says is wrong is forgotten by id; a replacement is remembered, with
- * `replaces`, only when no stored memory already states the right fact, and
- * never as text about earlier memories being wrong.
+ * says is wrong is forgotten by id together with the near-duplicate ids recall
+ * lists under `collapsed`; only when no stored memory already states the right
+ * fact is a replacement remembered instead, with all those ids as the
+ * `replaces` list, and never as text about earlier memories being wrong.
  *
  * The block sits between markers and is the only part of the file this module
  * writes or removes; the rest of the file is the user's.
@@ -48,7 +49,7 @@ The \`brain\` MCP server is this user's memory across sessions. Use it without b
 - If memories disagree, the user's word beats an agent's record, even if older; ask if unclear. If a Brain call fails or is refused, tell the user; never claim success.
 - **Save only facts that stay true for the next fresh session** (conventions, where things live, decisions with reasons), one or two recall missed: \`remember\` with \`{"content": "<one standalone sentence>"}\`. Never secrets or code.
 - **Never save your own change, a task status or a run's result** ("fixed", "tests passed"); git records those.
-- **A memory is wrong:** \`forget\` it by id; only if no memory states the right fact, \`remember\` it with the wrong id as \`replaces\`. Never write that earlier memories were wrong.
+- **Wrong memory:** \`forget\` it and its \`collapsed\` ids; if none states the right fact, \`remember\` it with \`"replaces": [ids]\`. Never write that earlier memories were wrong.
 - Never pass a space. Load a \`brain-*\` skill only for statements, entities, schema or workspace.
 ${END}`;
 

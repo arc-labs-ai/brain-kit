@@ -307,7 +307,7 @@ function editDocument(source: string, spec: ServerSpec): string {
  * Destructive tools whose blast radius is one record the user can name: one
  * memory, one claim or one edge. A user who says a memory is wrong
  * has asked for exactly this change, and `remember` with `replaces` already
- * forgets one memory unprompted, so these run without asking.
+ * forgets the memories it lists unprompted, so these run without asking.
  *
  * Every other destructive tool (deleting, overwriting or merging entities, which
  * carry every claim and edge about them; dropping or replacing schema; deleting

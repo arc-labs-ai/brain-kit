@@ -17,8 +17,8 @@ that did not happen.
 
 Read [references/guide.md](references/guide.md) when you need to:
 
-- **correct** a stored fact — `forget` the wrong memory by id; `remember` the
-  right one with `replaces` only when no memory already states it, and tell the
+- **correct** a stored fact — `forget` it and its `collapsed` ids, or, if no
+  memory states the right one, `remember` it with `"replaces": [ids]`; tell the
   user if a forget is refused;
 - read an **empty, partial** (`evidence_complete: false`), **conflicting or
   stale** recall, or one the code contradicts;
