@@ -323,7 +323,11 @@ describe("per-tool approval", () => {
 
   it("approves writes, asks for destructive tools and leaves reads to their annotation", () => {
     for (const tool of BRAIN_TOOLS) {
-      const expected = tool.readOnly ? undefined : tool.destructive ? "prompt" : "approve";
+      const expected = tool.readOnly
+        ? undefined
+        : tool.destructive
+          ? "prompt"
+          : "approve";
       expect(modeOf(tool.name), tool.name).toBe(expected);
     }
     expect(modeOf("remember")).toBe("approve");
