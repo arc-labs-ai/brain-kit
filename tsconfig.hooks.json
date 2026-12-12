@@ -11,5 +11,6 @@
     "strict": true,
     "skipLibCheck": true
   },
-  "include": ["clients/claude-code/hooks/**/*.mjs"]
+  "include": ["clients/claude-code/hooks/**/*.mjs"],
+  "exclude": ["clients/claude-code/hooks/brain/sdk-http.mjs"]
 }

@@ -18,6 +18,9 @@ creating it on first use. A recall against the wrong space returns empty
 3. Still empty — check that writes carried a `subject` (see `brain-memory`);
    without one, the entity and graph tools stay empty even when `recall`
    finds the text.
+4. `space_state` with the `space_id` from `whoami` — how many memories,
+   entities, relations and sessions the space holds. Zero memories means
+   nothing was ever stored there; a figure reads `unknown` while it rebuilds.
 
 `list_spaces` reads the namespace store's registry, not the spaces created with
 `create_space`. Do not use it to diagnose a space.
@@ -30,7 +33,6 @@ creating it on first use. A recall against the wrong space returns empty
   which provider. Extraction depends on it; without one, writes are refused.
 - `verify_llm_credential` — re-checks the registered key with the provider.
   Use when extraction has stopped working and the key is the suspect.
-- `test_llm_credential` — checks a key without storing it.
 - `put_llm_credential` — registers a key, taking the **name** of an
   environment variable, never the key itself. Registration needs a
   confidential connection; a `501` means the deployment cannot accept it.

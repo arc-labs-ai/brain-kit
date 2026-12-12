@@ -4,8 +4,8 @@ Brain is a memory database reached through the `brain` MCP server. It stores
 what you give it in a **space**, extracts typed facts from it, and `recall`
 returns the stored memories that best match a question.
 
-The server exposes **<!--tools:http-->55<!--/tools--> tools** (a local stdio server adds
-<!--tools:stdio-only-->3<!--/tools--> provider-key tools). Most sessions need five of them. The rest
+The server exposes **<!--tools:http-->56<!--/tools--> tools** (a local stdio server adds
+<!--tools:stdio-only-->2<!--/tools--> provider-key tools). Most sessions need five of them. The rest
 exist for work this skill names at the end — reach for them deliberately, not
 by default.
 
@@ -80,7 +80,6 @@ Read what comes back:
 - `evidence_complete: false` — the answer rests on more than was returned,
   usually because `max_results` cut it. Raise it, or say the answer may be
   partial.
-- `shape` — always `passages`; do not branch on it.
 
 `include_graph: true` adds the entities, statements and relations each hit is
 connected to.

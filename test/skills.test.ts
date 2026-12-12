@@ -178,7 +178,7 @@ describe("the tool index", () => {
     const serverNames = new Set<string>();
     for (const file of readdirSync(toolsDir).filter((name) => name.endsWith(".js"))) {
       const source = readFileSync(join(toolsDir, file), "utf8");
-      for (const match of source.matchAll(/registerTool\(\s*"([a-z_0-9]+)"/g)) {
+      for (const match of source.matchAll(/defineTool\(\s*"([a-z_0-9]+)"/g)) {
         if (match[1]) serverNames.add(match[1]);
       }
     }

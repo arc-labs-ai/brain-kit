@@ -12,7 +12,8 @@
       "package.json",
       ".release-please-manifest.json",
       "CHANGELOG.md",
-      "clients/claude-code/.claude-plugin/plugin.json"
+      "clients/claude-code/.claude-plugin/plugin.json",
+      "clients/claude-code/hooks/brain/sdk-http.mjs"
     ]
   },
   "formatter": {

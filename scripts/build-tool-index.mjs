@@ -6,10 +6,11 @@
  *     node scripts/build-tool-index.mjs           write the generated files
  *     node scripts/build-tool-index.mjs --check   exit 1 when any is stale
  *
- * The tools are read by calling the package's own `register*Tools` functions
- * against a recorder, once as a stdio server and once as an HTTP server, so the
+ * The tools are read from the definitions each group module under
+ * `dist/server/tools/` exports, and the stdio-only set from what the package's
+ * own `buildServer` registers as a stdio server and as an HTTP server, so the
  * names, annotations, descriptions and the stdio-only set are the ones that
- * version registers.
+ * version serves.
  *
  * Writes:
  * - `skills/brain-memory/references/tool-index.md`, the one-line index;
@@ -121,31 +122,46 @@ function fail(message) {
   process.exit(1);
 }
 
-/** Every tool one group file registers, as `{name, description, annotations}`. */
-async function registered(domain, readsLocalEnvironment) {
+/** Every tool one group file defines, as `{name, description, annotations}`. */
+async function defined(domain) {
   const module = await import(pathToFileURL(join(toolsDir, `${domain}.js`)).href);
-  const register = Object.values(module).find((value) => typeof value === "function");
-  if (!register) fail(`${domain}.js exports no register function`);
-  const tools = [];
-  const recorder = {
-    registerTool(name, config) {
-      tools.push({
-        name,
-        description: String(config?.description ?? ""),
-        annotations: config?.annotations ?? {},
-      });
-    },
-  };
+  const tools = Object.values(module)
+    .filter(Array.isArray)
+    .flat()
+    .filter(
+      (tool) => typeof tool?.name === "string" && typeof tool?.description === "string",
+    )
+    .map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      annotations: tool.annotations ?? {},
+    }));
+  if (tools.length === 0) fail(`${domain}.js exports no tool definitions`);
+  return tools;
+}
+
+/** The tool names the package's server registers on stdio or over HTTP. */
+async function served(readsLocalEnvironment) {
+  const { buildServer } = await import(
+    pathToFileURL(join(pkgDir, "dist", "server", "index.js")).href
+  );
   const backend = new Proxy(
     {},
     {
       get() {
-        fail(`${domain}.js called the backend while registering`);
+        fail("buildServer called the backend while registering");
       },
     },
   );
-  register(recorder, backend, readsLocalEnvironment);
-  return tools;
+  // McpServer keeps what it registered in `_registeredTools`; the SDK has no
+  // public read of it.
+  const registeredTools = buildServer(backend, {
+    readsLocalEnvironment,
+  })._registeredTools;
+  if (typeof registeredTools !== "object" || registeredTools === null) {
+    fail("buildServer returned a server without _registeredTools");
+  }
+  return new Set(Object.keys(registeredTools));
 }
 
 function firstSentence(text) {
@@ -176,16 +192,19 @@ if (unmapped.length > 0) {
 }
 const version = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).version;
 
+const stdio = await served(true);
+const http = await served(false);
 const groups = [];
 for (const domain of ORDER) {
-  const stdio = await registered(domain, true);
-  const http = new Set((await registered(domain, false)).map((tool) => tool.name));
+  const tools = (await defined(domain)).filter((tool) => stdio.has(tool.name));
   groups.push({
     domain,
-    tools: stdio.map((tool) => ({ ...tool, stdioOnly: !http.has(tool.name) })),
+    tools: tools.map((tool) => ({ ...tool, stdioOnly: !http.has(tool.name) })),
   });
 }
 const all = groups.flatMap((group) => group.tools);
+const ungrouped = [...stdio].filter((name) => !all.some((tool) => tool.name === name));
+if (ungrouped.length > 0) fail(`served tools in no group file: ${ungrouped.join(", ")}`);
 const unknown = Object.keys(SPACE_NOTES).filter(
   (name) => !all.some((t) => t.name === name),
 );

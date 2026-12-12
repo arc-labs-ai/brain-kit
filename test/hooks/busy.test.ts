@@ -34,12 +34,7 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 const busy = (retryAfter: string) =>
   json(
     503,
-    {
-      error: {
-        code: "engine.unavailable",
-        message: "the memory engine returned an error",
-      },
-    },
+    { code: "engine.unavailable", detail: "the memory engine returned an error" },
     { "retry-after": retryAfter },
   );
 
@@ -155,7 +150,7 @@ describe("a busy Brain", () => {
   it("treats 429 with Retry-After as busy, and 503 without it as an outage", async () => {
     const limited = fakeBrain((_, n) =>
       n === 1
-        ? json(429, { error: { code: "rate_limited" } }, { "retry-after": "0" })
+        ? json(429, { code: "rate_limited" }, { "retry-after": "0" })
         : json(200, hits("personal")),
     );
     const got = await brainClient(limited.fetchImpl, 3000).recall("q", 5, {
@@ -165,7 +160,7 @@ describe("a busy Brain", () => {
     expect(limited.calls).toHaveLength(2);
     expect(sessionHealth(dataDir, "sess-busy").blocked()).toBeUndefined();
 
-    const down = fakeBrain(() => json(503, { error: { code: "down" } }));
+    const down = fakeBrain(() => json(503, { code: "down" }));
     await expect(
       brainClient(down.fetchImpl, 3000).recall("q", 5, { space: "personal" }),
     ).rejects.toMatchObject({ status: 503 });
@@ -227,7 +222,7 @@ describe("a busy Brain", () => {
 
   it("still switches memory off for the session when the key is refused", async () => {
     const { calls, fetchImpl } = fakeBrain(() =>
-      json(401, { error: { code: "auth.invalid_key", message: "bad key" } }),
+      json(401, { code: "auth.invalid_key", detail: "bad key" }),
     );
     const out = await runHook("prompt", undefined, cfg("2000"), prompt("sess-auth"), {
       fetchImpl,
@@ -250,7 +245,7 @@ describe("a busy Brain", () => {
 describe("forget", () => {
   it("treats a memory the space does not hold as already absent", async () => {
     const { calls, fetchImpl } = fakeBrain(() =>
-      json(404, { error: { code: "not_found", message: "FORGET memory 1 not found" } }),
+      json(404, { code: "not_found", detail: "FORGET memory 1 not found" }),
     );
     await expect(
       brainClient(fetchImpl, 2000).forget("1", { space: "personal" }),
@@ -260,10 +255,44 @@ describe("forget", () => {
 
   it("still refuses when the space itself is missing", async () => {
     const { fetchImpl } = fakeBrain(() =>
-      json(404, { error: { code: "space.not_found", message: "no such space" } }),
+      json(404, { code: "space.not_found", detail: "no such space" }),
     );
     await expect(
       brainClient(fetchImpl, 2000).forget("1", { space: "personal" }),
     ).rejects.toMatchObject({ status: 404, code: "space.not_found" });
+  });
+});
+
+describe("the shared deadline", () => {
+  it("reaches the SDK as the call's signal: once spent, nothing is sent", async () => {
+    const { calls, fetchImpl } = fakeBrain(() => json(200, hits("late")));
+    const brain = brainClient(fetchImpl, 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await expect(brain.recall("q", 5, { space: "personal" })).rejects.toMatchObject({
+      code: "aborted",
+    });
+    await expect(brain.store("t", "k-1", { space: "personal" })).rejects.toMatchObject({
+      code: "aborted",
+    });
+    expect(calls).toEqual([]);
+    expect(sessionHealth(dataDir, "sess-busy").blocked()).toBeUndefined();
+  });
+
+  it("aborts a call in flight when it runs out, without tripping the session", async () => {
+    const seen: AbortSignal[] = [];
+    const hanging = ((_url: string, init: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        const signal = init.signal as AbortSignal;
+        seen.push(signal);
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      })) as unknown as typeof fetch;
+    const started = Date.now();
+    await expect(
+      brainClient(hanging, 150).forget("1", { space: "personal" }),
+    ).rejects.toMatchObject({ code: "aborted" });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.aborted).toBe(true);
+    expect(sessionHealth(dataDir, "sess-busy").blocked()).toBeUndefined();
   });
 });

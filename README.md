@@ -305,7 +305,7 @@ shared skills for whatever else reads them.
 ## The skills
 
 An MCP server is tools. A tool surface with no skill beside it is one an agent
-picks wrongly from — **<!--tools:http-->55<!--/tools--> tool definitions load on every turn** from a hosted
+picks wrongly from — **<!--tools:http-->56<!--/tools--> tool definitions load on every turn** from a hosted
 server (<!--tools:stdio-->58<!--/tools--> from a local stdio one), and without guidance the agent
 reaches for `list_memories` when it meant `recall`, or never discovers the tools
 outside the core loop.
@@ -499,8 +499,12 @@ What the hooks guarantee:
 | `BRAIN_API_KEY`, `BRAIN_URL`, `BRAIN_SUBJECT` | used when the plugin options are not set |
 | `BRAIN_MCP_PACKAGE` | the brain-mcp package (or local checkout) the plugin's MCP server runs; default `@brain-db/mcp@^0.4.3` |
 
-The hooks need `node` 20 or later on `PATH`. The code is plain ES modules with
-no dependencies and no build step. `brain-hook.mjs` is the only entry point.
+The hooks need `node` 20 or later on `PATH`. The code is plain ES modules that
+run from the plugin directory as installed, with no `node_modules`. They call
+Brain through `@brain-db/sdk`'s `BrainHttpClient`, bundled into one committed
+file, `hooks/brain/sdk-http.mjs`, by `npm run hooks:sdk`; `npm run build` fails
+while that file differs from the installed SDK. `brain-hook.mjs` is the only
+entry point.
 The modules under it are grouped by concern: `events/`, `brain/`, `memory/`,
 `safety/` and `runtime/`, and each folder's `index.mjs` is its public surface.
 They are type-checked by `tsconfig.hooks.json` and tested in `test/hooks/`.

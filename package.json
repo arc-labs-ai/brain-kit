@@ -34,10 +34,11 @@
     "access": "public"
   },
   "scripts": {
-    "build": "node scripts/build-tool-index.mjs --check && tsc -p tsconfig.json && node -e \"require('fs').chmodSync('dist/bin.js', 0o755)\"",
+    "build": "node scripts/build-tool-index.mjs --check && node scripts/build-hook-sdk.mjs --check && tsc -p tsconfig.json && node -e \"require('fs').chmodSync('dist/bin.js', 0o755)\"",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "tools:index": "node scripts/build-tool-index.mjs",
+    "hooks:sdk": "node scripts/build-hook-sdk.mjs",
     "prepublishOnly": "npm run build",
     "pretest": "npm run build",
     "test": "vitest run",
@@ -59,7 +60,9 @@
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
     "@brain-db/mcp": "^0.4.3",
+    "@brain-db/sdk": "^0.4.6",
     "@types/node": "^22.10.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.7.3",
     "vitest": "^4.1.12"
   },

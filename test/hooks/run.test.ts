@@ -90,8 +90,8 @@ const promptInput = (prompt: string) => ({
 describe("fail-open", () => {
   const failures: Array<[string, () => Response | Promise<Response>]> = [
     ["a connection error", () => Promise.reject(new TypeError("fetch failed"))],
-    ["a 500", () => json(500, { error: { code: "internal", message: "boom" } })],
-    ["a 401", () => json(401, { error: { code: "unauthorized", message: "bad key" } })],
+    ["a 500", () => json(500, { code: "internal", detail: "boom" })],
+    ["a 401", () => json(401, { code: "unauthorized", detail: "bad key" })],
     ["a non-JSON body", () => new Response("<html>502</html>", { status: 200 })],
     [
       "a hang past the deadline",
