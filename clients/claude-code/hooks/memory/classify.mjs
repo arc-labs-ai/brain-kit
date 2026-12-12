@@ -29,6 +29,26 @@ const PROJECT = [
 ];
 
 /**
+ * A standing rule for how work is done: an obligation or prohibition, or a
+ * named tool, command or convention. A claim about what the code does or what
+ * happened to it is not one.
+ */
+const CONVENTION = [
+  /\b(?:always|never|must|mustn't|should|shouldn't|do not|don't)\b/i,
+  /\b(?:conventions?|rules?|style guide|linter|lint|formatter|package manager|commands?)\b/i,
+  /\b(?:pnpm|npm|npx|yarn|bun|deno|cargo|rustfmt|clippy|pip|uv|poetry|pytest|vitest|jest|eslint|biome|prettier|gradle|maven)\b/i,
+];
+
+/**
+ * Whether a memory states a convention of the work: tooling, commands or a
+ * project rule, which every task in the project must follow whatever its topic.
+ * @param {string} text
+ */
+export function isConvention(text) {
+  return CONVENTION.some((re) => re.test(text));
+}
+
+/**
  * @param {string} fact
  * @returns {SpaceKind}
  */

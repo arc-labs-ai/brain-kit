@@ -80,13 +80,30 @@ describe("the standing Brain instruction", () => {
     );
   });
 
-  it("recalls once and small, and uses what it recalls in place of code", () => {
-    expect(BRAIN_INSTRUCTIONS).toMatch(/Recall once, when a task starts/);
+  it("recalls the topic and the project's conventions when a task starts, small", () => {
+    expect(BRAIN_INSTRUCTIONS).toMatch(/When a task starts, `recall` twice in one turn/);
     expect(BRAIN_INSTRUCTIONS).toMatch(/"max_results": 5/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /the same for "project conventions: package manager, test and build commands"/,
+    );
     expect(BRAIN_INSTRUCTIONS).toMatch(/only if the task changes direction/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(/Recalled project facts replace re-reading code/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(/open only files you will change/);
+  });
+
+  it("uses recalled conventions in place of code, but checks a claim about the code first", () => {
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /Recalled conventions and decisions replace re-reading code/,
+    );
+    expect(BRAIN_INSTRUCTIONS).toMatch(/A claim about the code is a lead:\*\* verify it/);
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /if the code disagrees, tell the user and offer to fix or `forget` it/,
+    );
     expect(BRAIN_INSTRUCTIONS).not.toMatch(/facts are true/);
+  });
+
+  it("never passes a memory's reason off as the user's words", () => {
+    expect(BRAIN_INSTRUCTIONS).toMatch(
+      /A memory's reason is not the user's words unless it says so/,
+    );
   });
 
   it("prefers what the user said over a newer agent record, and asks when unclear", () => {
@@ -107,9 +124,8 @@ describe("the standing Brain instruction", () => {
       /Save only facts that stay true for the next fresh session/,
     );
     expect(BRAIN_INSTRUCTIONS).toMatch(
-      /conventions, where things live, decisions with reasons\./,
+      /\(conventions, where things live, decisions with reasons\), one or two recall missed/,
     );
-    expect(BRAIN_INSTRUCTIONS).toMatch(/One or two, only ones recall did not return/);
     expect(BRAIN_INSTRUCTIONS).not.toMatch(/When the task ends, remember/);
     expect(BRAIN_INSTRUCTIONS).not.toMatch(/commands? (that|verified to) work/);
   });
@@ -123,14 +139,14 @@ describe("the standing Brain instruction", () => {
   it("corrects by forgetting, and writes a replacement only when none exists", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(/A memory is wrong:\*\* `forget` it by id/);
     expect(BRAIN_INSTRUCTIONS).toMatch(
-      /Only if no memory states the right fact, `remember` it with the wrong id as `replaces`/,
+      /only if no memory states the right fact, `remember` it with the wrong id as `replaces`/,
     );
     expect(BRAIN_INSTRUCTIONS).toMatch(/Never write that earlier memories were wrong/);
   });
 
-  it("stays at 300 tokens or less, since it is resent with every model call", () => {
-    // Measured 2026-12-12: 1,252 characters, 300 o200k / 299 cl100k tokens
-    // (about 4.2 characters per token). 1,260 characters keeps it at 300.
-    expect(BRAIN_INSTRUCTIONS.length).toBeLessThanOrEqual(1260);
+  it("stays near 350 tokens, since it is resent with every model call", () => {
+    // Measured 2026-12-12: 1,472 characters, 350 o200k / 350 cl100k tokens
+    // (about 4.2 characters per token). 1,480 characters keeps it at 350.
+    expect(BRAIN_INSTRUCTIONS.length).toBeLessThanOrEqual(1480);
   });
 });

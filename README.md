@@ -377,15 +377,21 @@ bound to one. The skills tell the agent:
 
 Only Claude Code has hooks. Everywhere else the agent uses Brain when the model
 decides to, and a skill loads only when its description matches the task. So
-connect also writes one short block, under 300 tokens, into the user-level
+connect also writes one short block, about 350 tokens, into the user-level
 instructions file of each configured client that reads one. The block is
 resent with every model call of a session, which is why it stays that small.
 It asks the agent to:
 
-- recall once when a task starts, with at most 5 results, and again only when
-  the task changes direction;
-- use recalled project facts in place of re-reading code, and open only the
-  files it will change;
+- recall twice when a task starts, in one turn and with at most 5 results each:
+  once on the task's topic and once on "project conventions: package manager, test and build commands", so
+  a rule such as the package manager reaches a task whatever its topic; and
+  again only when the task changes direction;
+- use recalled conventions and decisions in place of re-reading code, but
+  treat a recalled claim about the code as a lead and check it before acting
+  on it; when the code disagrees, tell the user and offer to fix or forget the
+  memory;
+- never present a memory's reason as the user's words unless the memory says
+  the user said it;
 - when memories disagree, prefer what the user said over what an agent
   recorded, however much newer the agent's record is, and ask when unclear;
 - tell the user when any Brain call fails or is refused, and never claim
@@ -465,15 +471,19 @@ one space.
 
 | event | what happens |
 |---|---|
-| `SessionStart` | recalls standing facts (decisions, conventions, preferences, known traps) from both spaces and injects them |
+| `SessionStart` | recalls the conventions (tooling, commands, project rules) and the standing facts (decisions, preferences, known traps) from both spaces, in parallel, and injects them, conventions first |
 | `UserPromptSubmit` | captures what the prompt asks to remember into its space, while recalling against the prompt from both spaces, and injects the top matches |
 | `Stop`, `PreCompact`, `SessionEnd` | queue a detached distiller that reads the new part of the transcript and stores its durable facts, each in the project or the personal space |
 
 `SessionStart` first gives Claude a short guide, the plugin's counterpart of
 the block above. It says the notes injected with each prompt are what Brain
 holds for it, so Claude relies on them and calls `recall` only when the task
-changes direction, with 3–5 results; that recalled project facts stand in for
-reading code, and what the user said beats what an agent recorded; that a
+changes direction, with 3–5 results; that recalled conventions and decisions
+stand in for reading code, while a note's claim about the code is a lead to
+check before acting on it, and a contradiction is told to the user with an
+offer to correct or forget the note; that a note's reason is never presented
+as something the user said unless the note records it; that what the user said
+beats what an agent recorded; that a
 failed or refused Brain call is told to the user; and the same correction rule
 as the block: forget the wrong memory, and remember a replacement only when no
 memory already states the right fact. With
@@ -481,9 +491,14 @@ distillation on, the distiller saves what a later session needs; with
 `BRAIN_HOOKS_DISTILL=off` the guide carries the same save rules as the block
 above. A session whose recall failed gets no guide.
 
-The injected blocks are `Standing memory from Brain …` or `Relevant memory from
-Brain …` for the project and `Your personal memory from Brain …`, each a list
-of memory text with no ids, scores or dates. `SessionStart` and the first
+The injected blocks are `Conventions from Brain …`, `Standing memory from
+Brain …` or `Relevant memory from Brain …` for the project and `Your
+conventions from Brain …` or `Your personal memory from Brain …`, each a list
+of memory text with no ids, scores or dates. `SessionStart` recalls the
+conventions on their own query, because a rule every task follows rarely
+ranks among a task's topical hits, and keeps only memories that read as a
+rule, a tool or a command (not a claim about the code); they take at most half
+of its 40% share, and the standing facts the rest. `SessionStart` and the first
 prompt share one cap of 800 tokens, estimated at four characters per token. A
 memory scoring under 0.3 is not injected, and one already in context is not
 injected again. A slash command, a prompt under 12 characters and a bare

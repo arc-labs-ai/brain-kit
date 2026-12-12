@@ -311,8 +311,14 @@ describe("headers", () => {
       stdin({ session_id: "h1", cwd: dir, source: "startup" }),
       { fetchImpl, log: silentLogger, env: { HOME: home } },
     );
+    // One conventions recall and one standing recall per space.
     expect(calls.map((c) => c.headers["x-brain-space"]).sort()).toEqual(
-      ["github.com_acme_headers", personalSpace("user-1")].sort(),
+      [
+        "github.com_acme_headers",
+        "github.com_acme_headers",
+        personalSpace("user-1"),
+        personalSpace("user-1"),
+      ].sort(),
     );
     for (const c of calls) {
       expect(c.url).toBe("http://brain.test/v1/recall");
@@ -407,7 +413,10 @@ describe("a space key", () => {
         deps(fetchImpl),
       ),
     );
-    expect(calls.map((c) => c.headers["x-brain-space"])).toEqual(["walk-team"]);
+    expect(calls.map((c) => c.headers["x-brain-space"])).toEqual([
+      "walk-team",
+      "walk-team",
+    ]);
     const ctx: string = start.hookSpecificOutput.additionalContext;
     expect(ctx).toContain("Standing memory from Brain for bound");
     expect(ctx).toContain("- w memory 0");
@@ -422,6 +431,7 @@ describe("a space key", () => {
       deps(fetchImpl),
     );
     expect(calls.map((c) => c.headers["x-brain-space"])).toEqual([
+      "walk-team",
       "walk-team",
       "walk-team",
     ]);
@@ -482,7 +492,10 @@ describe("a space key", () => {
         deps(fetchImpl),
       ),
     );
-    expect(calls.map((c) => c.headers["x-brain-space"])).toEqual(["walk-team"]);
+    expect(calls.map((c) => c.headers["x-brain-space"])).toEqual([
+      "walk-team",
+      "walk-team",
+    ]);
     expect(out.hookSpecificOutput.additionalContext).toContain("- w memory 0");
   });
 });
@@ -513,7 +526,8 @@ describe("down-Brain notice", () => {
     );
     expect(first).not.toHaveProperty("hookSpecificOutput");
     const tried = calls.length;
-    expect(tried).toBe(2);
+    // The conventions and standing recalls, each to both spaces, go out together.
+    expect(tried).toBe(4);
     expect(await run("prompt", { prompt: "how does the gateway pick a space?" })).toBe(
       "",
     );

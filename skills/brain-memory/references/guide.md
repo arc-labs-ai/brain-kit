@@ -88,6 +88,27 @@ Recall ranks memories by relevance, not recency, and an old memory stays
 recallable until it is forgotten. Each hit's `similarity` is one input to that
 ranking, so it need not fall down the list.
 
+When a task starts, recall its topic and, separately, the project's conventions
+and commands ("project conventions: package manager, test and build commands"). A rule every task follows,
+such as the package manager or the test command, rarely matches a query about
+the task's topic.
+
+### A memory is a lead, not a fact
+
+Recalled conventions and decisions, and the reasons behind them, are what the
+code cannot tell you: rely on them. A memory's **claim about the code** — that
+a route exists, a bug is fixed, a function behaves some way — can be stale or
+wrong. Check it in the code before you act on it or repeat it.
+
+- **When the code contradicts a memory,** follow the code and tell the user
+  which memory is wrong and what the code shows. Offer to correct or `forget`
+  it; do it only when the user agrees. Never correct, forget or work around it
+  silently.
+- **A memory's reason is not the user's words.** "Because no restrictions were
+  requested" is what an agent wrote down. Never tell the user "since you
+  asked …" or "since you didn't ask …" on a memory's say-so, unless the memory
+  records that the user said it. Say where it came from: "a saved note says …".
+
 When two memories disagree, **prefer what the user stated over what an agent
 recorded**, and say which you followed. Recency does not decide it: an agent's
 record of its own work ("tests pass", "the bug is fixed") is almost always newer

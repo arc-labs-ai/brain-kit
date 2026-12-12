@@ -5,13 +5,19 @@
  * and a skill loads only when its description matches the task. A client that
  * reads a user-level instructions file on every session gets one short block
  * there instead. The block is resent with every model call of a session, so it
- * stays under 300 tokens and carries everything a plain recall or remember
+ * stays near 350 tokens and carries everything a plain recall or remember
  * needs; no skill file is read for one.
  *
- * What it asks for: one small recall when a task starts, recalled project facts
- * used in place of re-reading code, and, when memories disagree, what the user
- * said over what an agent recorded, however much newer. Any Brain call that fails or is refused is told to
- * the user. It saves at most one or two facts that stay true for the next fresh
+ * What it asks for: two small recalls when a task starts, one on the task's
+ * topic and one on the project's conventions and commands, so a rule every task
+ * must follow reaches a task whatever its topic. Recalled conventions and
+ * decisions are used in place of re-reading code, but a recalled claim about
+ * the code is a lead, checked in the code before it is acted on; when the code
+ * contradicts it, the user is told and offered a correction or a forget. A
+ * memory's reason is never passed off as the user's words unless the memory
+ * says the user said it. When memories disagree, what the user said wins over
+ * what an agent recorded, however much newer. Any Brain call that fails or is
+ * refused is told to the user. It saves at most one or two facts that stay true for the next fresh
  * session (conventions, where things live, decisions with their reasons) and
  * only ones recall did not return; never the session's own change, a task
  * status or a run's result, which the code and git record. A memory the user
@@ -37,12 +43,12 @@ export const BRAIN_INSTRUCTIONS = `${START}
 
 The \`brain\` MCP server is this user's memory across sessions. Use it without being asked.
 
-- **Recall once, when a task starts:** \`recall\` with \`{"query": "<short topic>", "max_results": 5}\`. Again only if the task changes direction.
-- **Recalled project facts replace re-reading code:** open only files you will change. If memories disagree, the user's word beats an agent's record, even if older; ask if unclear.
-- If a Brain call fails or is refused, tell the user; never claim success.
-- **Save only facts that stay true for the next fresh session:** conventions, where things live, decisions with reasons. One or two, only ones recall did not return: \`remember\` with \`{"content": "<one standalone sentence>"}\`. Never secrets or code.
+- **When a task starts, \`recall\` twice in one turn:** \`{"query": "<short topic>", "max_results": 5}\`, and the same for "project conventions: package manager, test and build commands". Again only if the task changes direction.
+- **Recalled conventions and decisions replace re-reading code. A claim about the code is a lead:** verify it; if the code disagrees, tell the user and offer to fix or \`forget\` it. A memory's reason is not the user's words unless it says so.
+- If memories disagree, the user's word beats an agent's record, even if older; ask if unclear. If a Brain call fails or is refused, tell the user; never claim success.
+- **Save only facts that stay true for the next fresh session** (conventions, where things live, decisions with reasons), one or two recall missed: \`remember\` with \`{"content": "<one standalone sentence>"}\`. Never secrets or code.
 - **Never save your own change, a task status or a run's result** ("fixed", "tests passed"); git records those.
-- **A memory is wrong:** \`forget\` it by id. Only if no memory states the right fact, \`remember\` it with the wrong id as \`replaces\`. Never write that earlier memories were wrong.
+- **A memory is wrong:** \`forget\` it by id; only if no memory states the right fact, \`remember\` it with the wrong id as \`replaces\`. Never write that earlier memories were wrong.
 - Never pass a space. Load a \`brain-*\` skill only for statements, entities, schema or workspace.
 ${END}`;
 

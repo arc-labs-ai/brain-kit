@@ -227,6 +227,7 @@ export async function recallSpaces(brain, query, maxResults, log) {
  * @param {object} opts
  * @param {number} opts.maxTokens
  * @param {string} [opts.heading]          the project block's heading
+ * @param {string} [opts.personalHeading]  the personal block's heading
  * @param {Set<string>} [opts.exclude]
  * @param {number} [opts.minScore]
  * @returns {{ text: string, ids: string[] }}
@@ -241,7 +242,7 @@ export function renderSpaces(hits, opts) {
   const left = opts.maxTokens - estimateTokens(first.text) - (first.text === "" ? 0 : 1);
   const second = renderRecall(hits.personal, {
     maxTokens: Math.max(0, left),
-    heading: "Your personal memory from Brain",
+    heading: opts.personalHeading ?? "Your personal memory from Brain",
     exclude: new Set([...(opts.exclude ?? []), ...first.ids]),
     minScore: opts.minScore,
   });

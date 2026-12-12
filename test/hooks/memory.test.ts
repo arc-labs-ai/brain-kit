@@ -11,6 +11,7 @@ import {
   captureFacts,
   classifyFact,
   echoOf,
+  isConvention,
   ledgerLookup,
   parseFacts,
   readQueue,
@@ -127,6 +128,29 @@ describe("classifyFact", () => {
     });
     expect(splitSpaceTag("I prefer tabs over spaces").space).toBe("personal");
     expect(splitSpaceTag("The cache is per shard").space).toBe("project");
+  });
+});
+
+describe("isConvention", () => {
+  it("knows a rule, a tool or a command from a claim about the code", () => {
+    for (const rule of [
+      "Team-tasks must use pnpm, never npm, because CI rejects package-lock.json.",
+      "The team-tasks test command is pnpm test.",
+      "Team-tasks errors must use httpError() with SCREAMING_SNAKE codes.",
+      "Format Rust with cargo fmt before committing.",
+      "Our lint rules forbid default exports.",
+    ]) {
+      expect(isConvention(rule), rule).toBe(true);
+    }
+    for (const claim of [
+      "Team-tasks implements PATCH /tasks/:id/status in src/routes/tasks.ts using TaskStore.update.",
+      "Team-tasks has an unfixed bug where ?assignee=Sam returns nothing.",
+      "Team-tasks stores tasks in an append-only JSONL file rather than SQLite.",
+      "For status changes, allow direct transitions because no restrictions were requested.",
+      "Make the board refresh every minute; it just polls the store.",
+    ]) {
+      expect(isConvention(claim), claim).toBe(false);
+    }
   });
 });
 
