@@ -11,6 +11,7 @@ import {
   sessionHealth,
   silentLogger,
 } from "../../clients/claude-code/hooks/runtime/index.mjs";
+import { recallAnswer } from "./recall-answer.js";
 
 type Call = { url: string; method: string; space: string };
 type Line = { level: "debug" | "error"; msg: string; fields?: Record<string, unknown> };
@@ -38,11 +39,10 @@ const busy = (retryAfter: string) =>
     { "retry-after": retryAfter },
   );
 
-const hits = (marker: string) => ({
-  memories: [
+const hits = (marker: string) =>
+  recallAnswer([
     { memory_id: `${marker}-1`, text: `${marker} memory`, similarity_score: 0.9 },
-  ],
-});
+  ]);
 
 function fakeBrain(respond: (call: Call, n: number) => Response | Promise<Response>) {
   const calls: Call[] = [];

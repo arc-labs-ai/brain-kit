@@ -12,6 +12,7 @@ import {
   loadConfig,
   silentLogger,
 } from "../../clients/claude-code/hooks/runtime/index.mjs";
+import { recallAnswer } from "./recall-answer.js";
 
 // A pinned project outside the temp folders, which resolve to no project.
 const PROJECTS = join(__dirname, "../../node_modules/.brain-hooks-test");
@@ -65,17 +66,19 @@ function fakeBrain(seed: Memory[] = []) {
       });
     if (down) return new Response(JSON.stringify({ detail: "down" }), { status: 503 });
     if (String(url).endsWith("/v1/recall")) {
-      return ok({
-        memories: memories
-          .filter((m) => m.space === space)
-          .map((m) => ({ ...m, similarity_score: m.text === body.query ? 1 : 0.2 })),
-      });
+      return ok(
+        recallAnswer(
+          memories
+            .filter((m) => m.space === space)
+            .map((m) => ({ ...m, similarity_score: m.text === body.query ? 1 : 0.2 })),
+        ),
+      );
     }
     if (String(url).endsWith("/v1/memories") && init.method === "POST") {
       const m = { memory_id: String(next++), text: body.text, space };
       memories.push(m);
       stores.push(m);
-      return ok({ memory_id: m.memory_id, was_deduplicated: false });
+      return ok({ memory_id: m.memory_id, was_deduplicated: false, ingested_at: "1" });
     }
     return ok({});
   }) as unknown as typeof fetch;

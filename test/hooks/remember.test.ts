@@ -8,6 +8,7 @@ import {
   loadConfig,
   silentLogger,
 } from "../../clients/claude-code/hooks/runtime/index.mjs";
+import { recallAnswer } from "./recall-answer.js";
 
 // A pinned project outside the temp folders, which resolve to no project.
 const PROJECTS = join(__dirname, "../../node_modules/.brain-hooks-test");
@@ -84,7 +85,7 @@ describe("remember on prompt", () => {
     const { fetchImpl } = fake((c) =>
       c.url.endsWith("/v1/memories")
         ? json(503, { detail: "the memory engine returned an error" })
-        : json(200, { memories: [] }),
+        : json(200, recallAnswer([])),
     );
     const out = await prompt("remember that the staging DB is on port 5442", fetchImpl);
     const notice: string = out.systemMessage;
@@ -99,7 +100,7 @@ describe("remember on prompt", () => {
   });
 
   it("tells the user a fact that reads as code was not saved", async () => {
-    const { fetchImpl, calls } = fake(() => json(200, { memories: [] }));
+    const { fetchImpl, calls } = fake(() => json(200, recallAnswer([])));
     const out = await prompt(
       "remember: const x = require('y'); x({ a: [1] });",
       fetchImpl,
@@ -113,8 +114,9 @@ describe("remember on prompt", () => {
   it("forgets the memory a correction replaces, then stores the correction", async () => {
     const { fetchImpl, calls } = fake((c) => {
       if (c.url.endsWith("/v1/recall")) {
-        return json(200, {
-          memories:
+        return json(
+          200,
+          recallAnswer(
             c.space === "demo-proj"
               ? [
                   {
@@ -124,10 +126,11 @@ describe("remember on prompt", () => {
                   },
                 ]
               : [],
-        });
+          ),
+        );
       }
       if (c.method === "DELETE") return json(200, { memory_id: "41" });
-      return json(200, { memory_id: "42", was_deduplicated: false });
+      return json(200, { memory_id: "42", was_deduplicated: false, ingested_at: "1" });
     });
     const out = await prompt(
       "Correction: the gateway listens on 9090, not 8080",
@@ -146,8 +149,8 @@ describe("remember on prompt", () => {
   it("sends a personal preference to the personal space only", async () => {
     const { fetchImpl, calls } = fake((c) =>
       c.url.endsWith("/v1/recall")
-        ? json(200, { memories: [] })
-        : json(200, { memory_id: "7", was_deduplicated: false }),
+        ? json(200, recallAnswer([]))
+        : json(200, { memory_id: "7", was_deduplicated: false, ingested_at: "1" }),
     );
     await prompt("remember that I prefer tabs over spaces", fetchImpl);
     const stores = calls.filter(

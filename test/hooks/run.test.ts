@@ -14,6 +14,7 @@ import {
   loadConfig,
   silentLogger,
 } from "../../clients/claude-code/hooks/runtime/index.mjs";
+import { recallAnswer } from "./recall-answer.js";
 
 const SCRIPT = join(__dirname, "../../clients/claude-code/hooks/brain-hook.mjs");
 
@@ -70,15 +71,14 @@ function fakeBrain(respond: (call: Call) => Response | Promise<Response>) {
   return { calls, fetchImpl };
 }
 
-const hits = (n: number, len = 50) => ({
-  shape: "passages",
-  evidence_complete: true,
-  memories: Array.from({ length: n }, (_, i) => ({
-    memory_id: String(9000 + i),
-    text: `memory ${i} ${"z".repeat(len)}`,
-    similarity_score: 1 - i / 100,
-  })),
-});
+const hits = (n: number, len = 50) =>
+  recallAnswer(
+    Array.from({ length: n }, (_, i) => ({
+      memory_id: String(9000 + i),
+      text: `memory ${i} ${"z".repeat(len)}`,
+      similarity_score: 1 - i / 100,
+    })),
+  );
 
 const promptInput = (prompt: string) => ({
   session_id: "sess-1",
@@ -201,12 +201,13 @@ describe("recall defaults", () => {
 
   it("drops a weak match from the prompt's recall", async () => {
     const { fetchImpl } = fakeBrain(() =>
-      json(200, {
-        memories: [
+      json(
+        200,
+        recallAnswer([
           { memory_id: "1", text: "strong fact", similarity_score: 0.45 },
           { memory_id: "2", text: "weak fact", similarity_score: 0.22 },
-        ],
-      }),
+        ]),
+      ),
     );
     const out = await runHook(
       "prompt",
@@ -405,7 +406,7 @@ describe("conventions at session start", () => {
     fakeBrain((call) => {
       const query = (call.body as { query: string }).query;
       return /conventions and rules every task follows/.test(query)
-        ? json(200, { shape: "passages", evidence_complete: true, memories: conventions })
+        ? json(200, recallAnswer(conventions))
         : json(200, hits(10, 300));
     });
   const start = async (fetchImpl: typeof fetch, sid: string) =>
@@ -452,7 +453,7 @@ describe("remember on prompt", () => {
   it("stores a redacted fact once per session with an idempotency key", async () => {
     const { calls, fetchImpl } = fakeBrain((call) =>
       call.url.endsWith("/v1/memories")
-        ? json(200, { memory_id: "777", was_deduplicated: false })
+        ? json(200, { memory_id: "777", was_deduplicated: false, ingested_at: "1" })
         : json(200, hits(0)),
     );
     const prompt =
@@ -474,7 +475,7 @@ describe("remember on prompt", () => {
   it("tells Claude the fact is stored", async () => {
     const { fetchImpl } = fakeBrain((call) =>
       call.url.endsWith("/v1/memories")
-        ? json(200, { memory_id: "777", was_deduplicated: false })
+        ? json(200, { memory_id: "777", was_deduplicated: false, ingested_at: "1" })
         : json(200, hits(0)),
     );
     const out = await runHook(
@@ -537,7 +538,7 @@ describe("session checkpoints", () => {
       return "- Writes fail with 409 llm_credential.missing when the BYOK shim is down.\n- Writes fail with 409 llm_credential.missing when the BYOK shim is down.";
     };
     const { calls, fetchImpl } = fakeBrain(() =>
-      json(200, { memory_id: "1", was_deduplicated: false }),
+      json(200, { memory_id: "1", was_deduplicated: false, ingested_at: "1" }),
     );
     const job = () => {
       const p = join(dataDir, `job-${Math.random()}.json`);

@@ -23,6 +23,7 @@ import {
   silentLogger,
   toSlug,
 } from "../../clients/claude-code/hooks/runtime/index.mjs";
+import { recallAnswer } from "./recall-answer.js";
 
 /** Temp repos live in the work tree's scratchpad, which no repo tracks. */
 const SCRATCH = join(__dirname, "../../../.work/scratchpad/brain-kit-fix");
@@ -272,13 +273,14 @@ const json = (status: number, body: unknown) =>
     headers: { "content-type": "application/json" },
   });
 
-const hits = (prefix: string, n: number) => ({
-  memories: Array.from({ length: n }, (_, i) => ({
-    memory_id: `${prefix}${i}`,
-    text: `${prefix} memory ${i}`,
-    similarity_score: 0.9 - i / 100,
-  })),
-});
+const hits = (prefix: string, n: number) =>
+  recallAnswer(
+    Array.from({ length: n }, (_, i) => ({
+      memory_id: `${prefix}${i}`,
+      text: `${prefix} memory ${i}`,
+      similarity_score: 0.9 - i / 100,
+    })),
+  );
 
 function cfg(env: Record<string, string> = {}) {
   return loadConfig({
@@ -439,7 +441,12 @@ describe("a space key", () => {
 
   it("recalls its space outside any project, and stores what the user asks to remember there", async () => {
     const { calls, fetchImpl } = fakeBrain((c) =>
-      json(200, c.url.endsWith("/v1/recall") ? hits("w", 0) : { memory_id: "9" }),
+      json(
+        200,
+        c.url.endsWith("/v1/recall")
+          ? hits("w", 0)
+          : { memory_id: "9", was_deduplicated: false, ingested_at: "1" },
+      ),
     );
     await runHook(
       "prompt",
