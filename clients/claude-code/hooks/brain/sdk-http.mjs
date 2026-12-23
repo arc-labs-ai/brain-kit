@@ -548,6 +548,9 @@ var MAX_RECALL_FACET_MEMBERS = 32;
 var MAX_RECALL_MEMBER_OCCURRENCES = 8;
 var MAX_RECALL_FACET_OCCURRENCES = 64;
 var MAX_RECALL_OCCURRENCE_QUOTE_BYTES = 160;
+var MAX_RECALL_PATHS = 6;
+var MAX_RECALL_PATH_EDGES = 8;
+var MAX_RECALL_EDGE_MEMORIES = 2;
 function decodeRecallResult(value) {
   const wire = value;
   return {
@@ -631,6 +634,34 @@ function checkRecallFacets(facets) {
   }
   if (occurrences > MAX_RECALL_FACET_OCCURRENCES)
     invalidRecallField("facets");
+}
+function checkRecallPaths(paths) {
+  if (!Array.isArray(paths) || paths.length > MAX_RECALL_PATHS)
+    invalidRecallField("paths");
+  for (const path of paths) {
+    checkEntityRef(path?.anchor?.entity, "paths.anchor.entity");
+    const { edges, answer, completion, truncatedSteps } = path;
+    if (!Array.isArray(edges) || edges.length > MAX_RECALL_PATH_EDGES) {
+      invalidRecallField("paths.edges");
+    }
+    for (const edge of edges) {
+      checkEntityRef(edge?.from, "paths.edges.from");
+      if (typeof edge.statement !== "string" || typeof edge.relation?.label !== "string" || !Array.isArray(edge.memories) || edge.memories.length > MAX_RECALL_EDGE_MEMORIES) {
+        invalidRecallField("paths.edges");
+      }
+      for (const memory of edge.memories) {
+        const quote = memory?.quote;
+        if (typeof memory?.memoryId !== "string" || quote !== null && (typeof quote !== "string" || UTF8.encode(quote).length > MAX_RECALL_OCCURRENCE_QUOTE_BYTES)) {
+          invalidRecallField("paths.edges.memories");
+        }
+      }
+    }
+    const last = edges[edges.length - 1];
+    const consistent = completion?.state === "complete" ? last !== void 0 && answer != null && JSON.stringify(answer) === JSON.stringify(last.to) : completion?.state === "partial" ? answer === null && completion.reached === edges.length && (completion.reached < completion.of || completion.reached === completion.of && completion.stop === "kind_mismatch") : completion?.state === "unknown";
+    if (!consistent || !isU32(truncatedSteps) || truncatedSteps > edges.length) {
+      invalidRecallField("paths.completion");
+    }
+  }
 }
 var memoryInspectSectionNames = [
   "statements",
@@ -1175,7 +1206,8 @@ var RELEVANCE = names({
   no_match: true
 });
 var RECALL_DEGRADED = names({
-  semantic_unavailable: true
+  semantic_unavailable: true,
+  graph_walk: true
 });
 var PREMISE_STATE = names({
   supported: true,
@@ -1190,7 +1222,8 @@ var RECALL_PREMISE = {
     unresolved: true,
     extraction_pending: true,
     extraction_failed: true,
-    read_fault: true
+    read_fault: true,
+    other_holder: true
   }),
   claims: {
     basis: {
@@ -1356,10 +1389,29 @@ var RECALL_FACET = {
   members: { claim: RECALL_CLAIM }
 };
 var RECALL_EVIDENCE_PART = names({ claims: true, facets: true });
+var RECALL_PATH_STOP = names({
+  deadline: true,
+  rows: true,
+  no_edge: true,
+  kind_mismatch: true
+});
+var RECALL_PATH = {
+  edges: {
+    relation: RECALL_CLAIM.relation,
+    direction: names({ forward: true, backward: true }),
+    to: RECALL_CLAIM.value
+  },
+  answer: RECALL_CLAIM.value,
+  completion: {
+    state: names({ complete: true, partial: true }),
+    stop: RECALL_PATH_STOP
+  }
+};
 var TRACE_ITEM = { kind: TRACE_ITEM_KIND };
 var STAGE_ARTIFACT = { record: { kind: MEMORY_KIND } };
 var RECALL_TRACE = {
   diagnostics: { omittedEvidence: RECALL_EVIDENCE_PART },
+  walk: { stop: { reason: RECALL_PATH_STOP } },
   retrievers: {
     name: RETRIEVER_NAME,
     status: RETRIEVER_STATUS,
@@ -1395,6 +1447,7 @@ var RESULT_NAMES = {
       claims: RECALL_CLAIM
     },
     facets: RECALL_FACET,
+    paths: RECALL_PATH,
     shapeDisposition: SHAPE_DISPOSITION,
     relevance: RELEVANCE,
     premise: RECALL_PREMISE,
@@ -1852,6 +1905,7 @@ var BrainHttpClient = class _BrainHttpClient {
       hit.graph?.relations.forEach(checkRelationQualifiers);
     }
     checkRecallFacets(result.facets);
+    checkRecallPaths(result.paths);
     return result;
   }
   /** Forget a memory.
