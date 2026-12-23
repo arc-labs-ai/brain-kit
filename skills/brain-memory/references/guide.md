@@ -4,7 +4,7 @@ Brain is a memory database reached through the `brain` MCP server. It stores
 what you give it in a **space**, extracts typed facts from it, and `recall`
 returns the stored memories that best match a question.
 
-The server exposes **<!--tools:http-->56<!--/tools--> tools** (a local stdio server adds
+The server exposes **<!--tools:http-->58<!--/tools--> tools** (a local stdio server adds
 <!--tools:stdio-only-->2<!--/tools--> provider-key tools). Most sessions need five of them. The rest
 exist for work this skill names at the end — reach for them deliberately, not
 by default.
@@ -179,7 +179,7 @@ resolves to nothing. Pass back exactly what the tool returned.
 
 ## The rest of the surface
 
-This skill covers <!--tools:brain-memory-->9<!--/tools--> tools. The others are grouped by the job they
+This skill covers <!--tools:brain-memory-->11<!--/tools--> tools. The others are grouped by the job they
 do, each with its own skill that loads only when that work comes up:
 
 | when the work is | skill | tools |

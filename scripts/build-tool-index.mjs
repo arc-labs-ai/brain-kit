@@ -145,10 +145,13 @@ async function served(readsLocalEnvironment) {
   const { buildServer } = await import(
     pathToFileURL(join(pkgDir, "dist", "server", "index.js")).href
   );
+  // Registering tools does no backend I/O. Naming the client only stores a
+  // getter for the X-Brain-Client header; any other access fails the check.
   const backend = new Proxy(
-    {},
+    { nameClient() {} },
     {
-      get() {
+      get(target, property) {
+        if (property === "nameClient") return target.nameClient;
         fail("buildServer called the backend while registering");
       },
     },

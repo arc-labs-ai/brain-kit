@@ -8,16 +8,18 @@ use one. Each group names the skill that explains the work it belongs to, and
 that skill is where the judgement lives. A note on a created space says what
 brain-db refuses or reads elsewhere there.
 
-**56 tools** on a hosted (HTTP) server. A local stdio server adds the
-2 marked _stdio only_, 58 in all.
+**58 tools** on a hosted (HTTP) server. A local stdio server adds the
+2 marked _stdio only_, 60 in all.
 
 ## Store and retrieve — `brain-memory`
 
 - **`remember`** — Store what a FUTURE session would need.
-- **`recall`** — Ask a question, get the memories that answer it: `memories` of {memory_id, text, at, similarity}, best first by Brain's ranking, which weighs more than `similarity`. On a created space nothing is superseded unless the server reports it, and `scope: "namespace"` is refused (`recall requires exactly one space`).
+- **`recall`** — Ask a question, get the memories that answer it: `memories` of {memory_id, text, creator?, at, similarity}, best first by Brain's ranking, which weighs more than `similarity`. On a created space nothing is superseded unless the server reports it, and `scope: "namespace"` is refused (`recall requires exactly one space`).
 - **`forget`** — Delete ONE memory by id: wrong, private or noise.
 - **`list_memories`** — Page through stored memories, newest first, for BROWSING or an audit.
 - **`inspect_memory`** — Everything behind ONE memory: extracted facts, provenance, scoring, edges.
+- **`list_speakers`** — Who is mentioned or remembered in this space: one page of the speakers' names, `{data: [{name}], meta}`.
+- **`memory_feedback`** — After a `recall`, report which memories you `used`, which you did not (`not_used`) and which were `wrong`: `wrong` is only for a memory whose content is false.
 - **`materialize_directives`** — Stored directives as a system-prompt block. On a created space it reads the namespace store, not the space.
 - **`encode_vector`** — Store a memory with a program-computed embedding; agents use `remember`. Refused on a created space.
 
@@ -29,7 +31,7 @@ brain-db refuses or reads elsewhere there.
 ## Entities — `brain-entities`
 
 - **`create_entity`** — Declare an entity you will query across (person, service, repo).
-- **`list_entity_types`** — Entity types and the numeric `entity_type_id` other tools take.
+- **`list_entity_types`** — Entity types by name, with the numeric `entity_type_id` other tools take.
 - **`list_entities`** — Page through the entities of one type, by name.
 - **`resolve_entity`** — Find an entity by exact name or alias (case-insensitive). On a created space `allow_create` is refused (`ENTITY_RESOLVE is not supported on an exact space`).
 - **`get_entity`** — One entity by id: names, type, attributes.
@@ -65,7 +67,7 @@ brain-db refuses or reads elsewhere there.
 
 - **`get_schema`** — The declared schema document and its version.
 - **`validate_schema`** — Check a schema document without storing it.
-- **`upload_schema`** — Merge new declarations into the schema.
+- **`upload_schema`** — Add declarations to the schema.
 - **`list_schema_versions`** — Page through the schema's version history.
 - **`list_extractors`** — The extractors that read each new memory, and what they may produce.
 - **`drop_schema_type`** — Remove one declared predicate or relation type (entity types cannot be dropped).
@@ -74,7 +76,7 @@ brain-db refuses or reads elsewhere there.
 ## Identity and capability — `brain-workspace`
 
 - **`whoami`** — The namespace and space this connection runs as.
-- **`capabilities`** — This deployment's limits, extractor tiers and protocol version.
+- **`capabilities`** — This deployment's limits and enabled extractor tiers.
 - **`llm_credential_status`** — Whether this workspace has an LLM provider key, for which provider and model.
 - **`verify_llm_credential`** — Re-check the registered provider key with the provider.
 - **`put_llm_credential`** — Install this workspace's LLM provider key; without one every write is refused. _stdio only._
@@ -83,13 +85,13 @@ brain-db refuses or reads elsewhere there.
 ## Sessions and spaces — `brain-workspace`
 
 - **`create_session`** — Provision a session to file writes under; idempotent on the id.
-- **`list_sessions`** — The sessions in this space, newest first.
+- **`list_sessions`** — This space's sessions, most recently active first.
 - **`delete_session`** — Retire a session; `hard` erases it. Refused on a created space.
-- **`list_spaces`** — The spaces this key can see. Lists the namespace store's spaces, not the spaces created with `create_space`.
+- **`list_spaces`** — The spaces this key can see, by id. Lists the namespace store's spaces, not the spaces created with `create_space`.
 - **`space_state`** — Counts (memories, entities, relations, sessions) and stored bytes for the space this call addresses.
 - **`create_space`** — Ensure this connection's space exists; rarely needed, as first use creates it.
 - **`delete_space`** — Erase this connection's whole space, irreversibly. Refused on a created space.
-- **`subscribe_events`** — Drain a bounded slice of the change feed plus `last_lsn`; next call from_lsn = last_lsn + 1.
+- **`subscribe_events`** — Drain a bounded slice of this space's change feed, including lifecycle transitions and lagged ranges.
 
 ## Query diagnostics — `brain-workspace`
 
