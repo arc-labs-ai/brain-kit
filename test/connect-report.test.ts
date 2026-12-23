@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Outcome, installForConnect } from "../src/clients/index.js";
 import { type ConnectOptions, connect } from "../src/commands/connect.js";
 import { item } from "../src/ui.js";
+import { PACKAGE_VERSION } from "../src/version.js";
+
+const BRAIN_CLIENT = `brain-cli/${PACKAGE_VERSION}`;
 
 vi.mock("../src/clients/index.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/clients/index.js")>()),
@@ -150,7 +153,7 @@ describe("browser connect app reports", () => {
       apps: { configured: ["cursor"], failed: ["codex"] },
     });
     for (const [, request] of fetch.mock.calls) {
-      expect(new Headers(request?.headers).get("x-brain-client")).toBe("cli");
+      expect(new Headers(request?.headers).get("x-brain-client")).toBe(BRAIN_CLIENT);
     }
   });
 
@@ -201,7 +204,7 @@ describe("browser connect app reports", () => {
       "/v1/whoami",
     ]);
     for (const [, init] of fetch.mock.calls) {
-      expect(new Headers(init?.headers).get("x-brain-client")).toBe("cli");
+      expect(new Headers(init?.headers).get("x-brain-client")).toBe(BRAIN_CLIENT);
     }
     expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).get("authorization")).toBe(
       `Bearer ${GRANT.api_key}`,

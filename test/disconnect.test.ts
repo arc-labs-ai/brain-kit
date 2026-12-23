@@ -25,6 +25,9 @@ import {
 } from "../src/clients/index.js";
 import { installSkills, removeSkills } from "../src/clients/skills.js";
 import { type DisconnectOptions, disconnect } from "../src/commands/disconnect.js";
+import { PACKAGE_VERSION } from "../src/version.js";
+
+const BRAIN_CLIENT = `brain-cli/${PACKAGE_VERSION}`;
 
 const OURS_REMOTE = {
   url: "https://mcp.stg.arc-labs.ai/mcp",
@@ -306,7 +309,7 @@ describe("revoking the key before cleaning up", () => {
     expect(init?.method).toBe("DELETE");
     const headers = new Headers(init?.headers);
     expect(headers.get("authorization")).toBe("Bearer brain_abc123");
-    expect(headers.get("x-brain-client")).toBe("cli");
+    expect(headers.get("x-brain-client")).toBe(BRAIN_CLIENT);
     // The acknowledgement came while the config still held the key.
     expect(serverAtCall).toEqual([true]);
     expect(hasServer()).toBe(false);

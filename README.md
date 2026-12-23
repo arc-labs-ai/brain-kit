@@ -88,6 +88,8 @@ compiled in here. A CLI cannot derive it from the API base — they are differen
 hosts — and a guessed one would point your editors at somebody else's
 deployment while reporting success.
 
+Every request the CLI makes to the gateway sends `X-Brain-Client: brain-cli/<version>`, in the format every Brain client sends: `<client>/<version>[ <host-app>]`, printable ASCII, at most 64 bytes.
+
 ### The clients are not interchangeable
 
 Each client's config format decides what can be written, and the differences

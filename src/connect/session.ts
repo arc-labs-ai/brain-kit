@@ -15,6 +15,7 @@
  * `watch` reconnects when the approval stream drops.
  */
 
+import { PACKAGE_VERSION } from "../version.js";
 import { readEvents } from "./sse.js";
 
 /** How far a handoff has got. */
@@ -700,6 +701,9 @@ async function problemDetail(response: Response): Promise<string | undefined> {
   return undefined;
 }
 
+/** The `X-Brain-Client` value of every gateway request: `<client>/<version>`. */
+const BRAIN_CLIENT = `brain-cli/${PACKAGE_VERSION}`;
+
 export async function fetchFromCli(
   fetchImpl: typeof globalThis.fetch,
   url: string,
@@ -708,7 +712,7 @@ export async function fetchFromCli(
   delay: (ms: number, signal?: AbortSignal) => Promise<void> = sleep,
 ): Promise<Response> {
   const headers = new Headers(init.headers);
-  headers.set("X-Brain-Client", "cli");
+  headers.set("X-Brain-Client", BRAIN_CLIENT);
   const request = { ...init, headers };
   const started = performance.now();
   const response = await fetchImpl(url, request);

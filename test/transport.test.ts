@@ -17,6 +17,9 @@ import { SERVER_PACKAGE_RANGE, serverPackageSpec } from "../src/clients/install.
 import { specFor } from "../src/commands/index.js";
 import { parseGrant } from "../src/connect/index.js";
 import { ConnectClient, fetchFromCli, parseSession } from "../src/connect/session.js";
+import { PACKAGE_VERSION } from "../src/version.js";
+
+const BRAIN_CLIENT = `brain-cli/${PACKAGE_VERSION}`;
 
 const GRANT: Parameters<typeof specFor>[0] = {
   apiKey: "brain_sk_test",
@@ -313,12 +316,17 @@ describe("connect HTTP transport", () => {
   });
 
   it("sends_client_header", async () => {
+    const manifest = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    ) as { version: string };
+    expect(BRAIN_CLIENT).toBe(`brain-cli/${manifest.version}`);
+    expect(BRAIN_CLIENT.length).toBeLessThanOrEqual(64);
     const { client, fetch } = beginFixture();
     await client.begin(BEGIN_INPUT);
     expect(fetch).toHaveBeenCalledTimes(2);
     for (const [, init] of fetch.mock.calls) {
       const headers = new Headers(init?.headers);
-      expect(headers.get("x-brain-client")).toBe("cli");
+      expect(headers.get("x-brain-client")).toBe(BRAIN_CLIENT);
       expect(headers.get("accept")).toBe("application/json");
       expect(headers.get("content-type")).toBe("application/json");
     }

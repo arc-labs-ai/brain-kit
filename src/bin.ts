@@ -7,10 +7,10 @@
  * files, and this one holds the only top-level side effect in the package.
  */
 
-import { readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { main } from "./cli.js";
+import { PACKAGE_VERSION } from "./version.js";
 
 /**
  * Whether this module is the program being run, as opposed to being imported.
@@ -46,19 +46,8 @@ function isEntrypoint(): boolean {
   }
 }
 
-/** This package's version, read from the manifest beside the build. */
-function version(): string {
-  try {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const manifest = readFileSync(join(here, "..", "package.json"), "utf8");
-    return (JSON.parse(manifest) as { version?: string }).version ?? "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
-}
-
 if (isEntrypoint()) {
-  main(process.argv.slice(2), version())
+  main(process.argv.slice(2), PACKAGE_VERSION)
     .then((code) => {
       process.exitCode = code;
     })
