@@ -543,10 +543,6 @@ function decodeJsonBody(text2) {
 var MAX_RECALL_HIT_CLAIMS = 6;
 var MAX_RECALL_LISTED_CLAIM_SOURCES = 3;
 var MAX_RECALL_VALUE_CLASSES = 2;
-var MAX_RECALL_FACETS = 6;
-var MAX_RECALL_FACET_MEMBERS = 32;
-var MAX_RECALL_MEMBER_OCCURRENCES = 8;
-var MAX_RECALL_FACET_OCCURRENCES = 64;
 var MAX_RECALL_OCCURRENCE_QUOTE_BYTES = 160;
 var MAX_RECALL_PATHS = 6;
 var MAX_RECALL_PATH_EDGES = 8;
@@ -602,38 +598,72 @@ function checkRecallHitClaims(claims) {
   for (const claim of claims)
     checkHitClaim(claim);
 }
-function checkRecallFacets(facets) {
-  if (!Array.isArray(facets))
-    invalidRecallField("facets");
-  if (facets.length > MAX_RECALL_FACETS)
-    invalidRecallField("facets");
-  let occurrences = 0;
-  for (const facet of facets) {
-    checkEntityRef(facet?.holder, "facets.holder");
-    const { members, total, truncated } = facet;
-    if (!Array.isArray(members) || members.length > MAX_RECALL_FACET_MEMBERS) {
-      invalidRecallField("facets.members");
+function checkRecallSets(sets) {
+  if (!Array.isArray(sets))
+    invalidRecallField("sets");
+  for (const set of sets) {
+    checkEntityRef(set?.holder, "sets.holder");
+    const { spans, members, total, truncation } = set;
+    if (!Array.isArray(spans))
+      invalidRecallField("sets.spans");
+    for (const span of spans) {
+      if (!Array.isArray(span?.readings) || typeof span.relaxed !== "boolean") {
+        invalidRecallField("sets.spans");
+      }
+      for (const reading of span.readings) {
+        if (typeof reading?.label !== "string" || typeof reading.kind !== "string") {
+          invalidRecallField("sets.spans.readings");
+        }
+      }
+      const counts = span.occurrences;
+      if (counts !== void 0 && (!isU32(counts?.occurrences) || !isU32(counts.openEnded) || !isU32(counts.possiblyRestated))) {
+        invalidRecallField("sets.spans.occurrences");
+      }
     }
-    if (!isU32(total) || typeof truncated !== "boolean" || (truncated ? total < members.length : total !== members.length)) {
-      invalidRecallField("facets.total");
+    if (!Array.isArray(members))
+      invalidRecallField("sets.members");
+    if (truncation !== null && typeof truncation !== "string") {
+      invalidRecallField("sets.truncation");
+    }
+    if (!isU32(total) || total < members.length || truncation === null && total !== members.length) {
+      invalidRecallField("sets.total");
     }
     for (const member of members) {
       checkHitClaim(member?.claim);
-      const listed = member.occurrences;
-      if (!Array.isArray(listed) || listed.length > MAX_RECALL_MEMBER_OCCURRENCES) {
-        invalidRecallField("facets.members.occurrences");
+      const { role, occurrences, occurrenceTotal, evidence } = member;
+      if (typeof role !== "string")
+        invalidRecallField("sets.members.role");
+      if (!Array.isArray(occurrences) || !isU32(occurrenceTotal) || occurrenceTotal < occurrences.length || truncation === null && occurrenceTotal !== occurrences.length) {
+        invalidRecallField("sets.members.occurrences");
       }
-      occurrences += listed.length;
-      for (const occurrence of listed) {
-        const quote = occurrence?.quote;
-        if (typeof occurrence?.memoryId !== "string" || quote !== null && (typeof quote !== "string" || UTF8.encode(quote).length > MAX_RECALL_OCCURRENCE_QUOTE_BYTES)) {
-          invalidRecallField("facets.members.occurrences");
+      for (const occurrence of occurrences) {
+        if (!isSetMemoryId(occurrence?.memoryId) || occurrence.sessionOrdinal !== null && typeof occurrence.sessionOrdinal !== "number" && typeof occurrence.sessionOrdinal !== "bigint" || occurrence.atUnixNanos !== null && typeof occurrence.atUnixNanos !== "bigint") {
+          invalidRecallField("sets.members.occurrences");
         }
+      }
+      switch (evidence?.type) {
+        case "hit":
+          if (!isU32(evidence.rank))
+            invalidRecallField("sets.members.evidence.rank");
+          break;
+        case "quote":
+          if (!isSetMemoryId(evidence.memoryId)) {
+            invalidRecallField("sets.members.evidence.memory_id");
+          }
+          if (evidence.text !== null && (typeof evidence.text !== "string" || UTF8.encode(evidence.text).length > MAX_RECALL_OCCURRENCE_QUOTE_BYTES)) {
+            invalidRecallField("sets.members.evidence.text");
+          }
+          break;
+        case "unknown":
+          break;
+        default:
+          invalidRecallField("sets.members.evidence");
       }
     }
   }
-  if (occurrences > MAX_RECALL_FACET_OCCURRENCES)
-    invalidRecallField("facets");
+}
+function isSetMemoryId(value) {
+  return typeof value === "string" && /^(?:0|[1-9][0-9]{0,38})$/.test(value);
 }
 function checkRecallPaths(paths) {
   if (!Array.isArray(paths) || paths.length > MAX_RECALL_PATHS)
@@ -1384,11 +1414,25 @@ var RECALL_CLAIM = {
     contested: true
   })
 };
-var RECALL_FACET = {
-  key: { kind: names({ relation: true, class: true, holds: true }) },
-  members: { claim: RECALL_CLAIM }
+var RECALL_SET = {
+  spans: {
+    readings: {
+      kind: names({
+        relation: true,
+        relation_of: true,
+        class: true,
+        holds: true
+      })
+    }
+  },
+  members: {
+    claim: RECALL_CLAIM,
+    role: names({ object: true, subject: true }),
+    evidence: { type: names({ hit: true, quote: true }) }
+  },
+  truncation: names({ budget: true, deadline: true })
 };
-var RECALL_EVIDENCE_PART = names({ claims: true, facets: true });
+var RECALL_EVIDENCE_PART = names({ claims: true, sets: true });
 var RECALL_PATH_STOP = names({
   deadline: true,
   rows: true,
@@ -1446,7 +1490,7 @@ var RESULT_NAMES = {
       edges: { kind: EDGE_KIND },
       claims: RECALL_CLAIM
     },
-    facets: RECALL_FACET,
+    sets: RECALL_SET,
     paths: RECALL_PATH,
     shapeDisposition: SHAPE_DISPOSITION,
     relevance: RELEVANCE,
@@ -1904,7 +1948,7 @@ var BrainHttpClient = class _BrainHttpClient {
       hit.exchange.forEach(checkIngestionClock);
       hit.graph?.relations.forEach(checkRelationQualifiers);
     }
-    checkRecallFacets(result.facets);
+    checkRecallSets(result.sets);
     checkRecallPaths(result.paths);
     return result;
   }
