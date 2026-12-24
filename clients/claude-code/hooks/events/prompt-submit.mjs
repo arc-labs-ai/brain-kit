@@ -4,7 +4,7 @@
  * (redacted, never code) into its one space, recall against the prompt from
  * the project and personal spaces, and inject the top matches that are not
  * already in context, project facts first, within the token cap left after
- * any SessionStart block. A slash command, a prompt under twelve characters
+ * any SessionStart block. A recall Brain answered incompletely says so. A slash command, a prompt under twelve characters
  * and a bare follow-up ("yes", "go ahead") recall nothing.
  *
  * Capture and recall run concurrently under one deadline. A save that fails
@@ -27,6 +27,7 @@ import { targetsOf } from "./checkpoint.mjs";
 import {
   client,
   contextOutput,
+  degradedNote,
   recallSpaces,
   renderSpaces,
   scopeOf,
@@ -68,7 +69,7 @@ export async function onPrompt(input, deps) {
     !isFollowUp(prompt);
   const recall = wantsRecall
     ? recallSpaces(brain, redact(clip(prompt, MAX_QUERY_CHARS)), 10, deps.log)
-    : Promise.resolve({ project: [], personal: [] });
+    : Promise.resolve({ project: [], personal: [], degraded: [] });
 
   const [captured, hits] = await Promise.all([
     capture.catch((e) => {
@@ -97,8 +98,13 @@ export async function onPrompt(input, deps) {
       : "",
   ].filter(Boolean);
   const note = notes.join("\n");
+  const incomplete = degradedNote(hits.degraded);
 
-  const budget = deps.cfg.maxTokens - state.pendingStartTokens - estimateTokens(note);
+  const budget =
+    deps.cfg.maxTokens -
+    state.pendingStartTokens -
+    estimateTokens(note) -
+    estimateTokens(incomplete);
   const { text, ids } = renderSpaces(hits, {
     maxTokens: Math.max(0, budget),
     exclude: new Set([...state.injected, ...savedIds]),
@@ -123,7 +129,7 @@ export async function onPrompt(input, deps) {
   });
   return contextOutput(
     "UserPromptSubmit",
-    [text, note].filter(Boolean).join("\n\n"),
+    [text, incomplete, note].filter(Boolean).join("\n\n"),
     [sessionNotice(input, deps), captureNotice(captured.results, skippedAsCode)]
       .filter(Boolean)
       .join("\n"),

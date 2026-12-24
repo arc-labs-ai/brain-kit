@@ -84,7 +84,7 @@ const STOP_WORDS = new Set(
  * `forget` is optional: without it a replacing fact is stored and the memory
  * it supersedes stays.
  * @typedef {object} CaptureClient
- * @property {(query: string, maxResults: number, opts: { space: SpaceKind }) => Promise<Array<{ memory_id: string, text: string, similarity_score?: number }>>} recall
+ * @property {(query: string, maxResults: number, opts: { space: SpaceKind }) => Promise<{ hits: Array<{ memory_id: string, text: string, similarity_score?: number }> }>} recall
  * @property {(text: string, idempotencyKey: string, opts: { space: SpaceKind }) => Promise<{ memory_id: string }>} store
  * @property {(memoryId: string, opts: { space: SpaceKind }) => Promise<unknown>} [forget]
  */
@@ -253,7 +253,7 @@ export async function captureFacts(brain, candidates, ctx) {
 
     let best;
     try {
-      best = bestHit(await brain.recall(c.text, DEDUPE_RECALL_RESULTS, space));
+      best = bestHit((await brain.recall(c.text, DEDUPE_RECALL_RESULTS, space)).hits);
     } catch (e) {
       if (isTransient(e)) {
         down = message(e);

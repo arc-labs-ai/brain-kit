@@ -8,7 +8,8 @@
  * session whatever the task's topic; they may use half of the budget, and the
  * standing facts the rest. A session whose recall failed gets no guide. The
  * recalled tokens are charged to the first prompt so the two stay within the
- * cap together. After /clear or compaction, earlier injections count as gone.
+ * cap together. A recall Brain answered incompletely says so, within the
+ * same share. After /clear or compaction, earlier injections count as gone.
  * A notice that memory is off, or that the project's space can be pinned, is
  * shown once.
  */
@@ -18,6 +19,7 @@ import { loadState, pruneStates, saveState } from "../runtime/index.mjs";
 import {
   client,
   contextOutput,
+  degradedNote,
   recallSpaces,
   renderSpaces,
   scopeOf,
@@ -89,7 +91,11 @@ export async function onSessionStart(input, deps) {
       deps.log,
     ),
   ]);
-  const budget = Math.floor(deps.cfg.maxTokens * START_SHARE);
+  const incomplete = degradedNote([...conventions.degraded, ...standing.degraded]);
+  const budget = Math.max(
+    0,
+    Math.floor(deps.cfg.maxTokens * START_SHARE) - estimateTokens(incomplete),
+  );
   const rules = renderSpaces(
     {
       project: conventions.project.filter((h) => isConvention(h.text)),
@@ -118,7 +124,7 @@ export async function onSessionStart(input, deps) {
     exclude: new Set([...state.injected, ...rules.ids]),
     minScore: deps.cfg.minScore,
   });
-  const text = [rules.text, facts.text].filter(Boolean).join("\n");
+  const text = [rules.text, facts.text, incomplete].filter(Boolean).join("\n");
   const ids = [...rules.ids, ...facts.ids];
   state.injected.push(...ids);
   state.pendingStartTokens = estimateTokens(text);

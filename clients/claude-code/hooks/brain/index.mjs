@@ -7,6 +7,7 @@
 /** @typedef {import("./client.mjs").BrainClient} BrainClient */
 /** @typedef {import("./client.mjs").BrainSpaces} BrainSpaces */
 /** @typedef {import("./client.mjs").RecallHit} RecallHit */
+/** @typedef {import("./client.mjs").RecallResult} RecallResult */
 /** @typedef {import("./client.mjs").SpaceChoice} SpaceChoice */
 /** @typedef {import("./client.mjs").StoreResult} StoreResult */
 

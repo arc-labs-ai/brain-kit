@@ -92,6 +92,12 @@ function sleep(ms, signal) {
  */
 
 /**
+ * @typedef {object} RecallResult
+ * @property {RecallHit[]} hits
+ * @property {string} [degraded]  the part of the read pipeline Brain answered without, as the SDK names it
+ */
+
+/**
  * @typedef {object} StoreResult
  * @property {string} memory_id
  * @property {boolean} was_deduplicated
@@ -108,7 +114,7 @@ function sleep(ms, signal) {
 /**
  * @typedef {object} BrainClient
  * @property {() => BrainSpaces} spaces
- * @property {(query: string, maxResults: number, opts?: SpaceOption) => Promise<RecallHit[]>} recall
+ * @property {(query: string, maxResults: number, opts?: SpaceOption) => Promise<RecallResult>} recall
  * @property {(text: string, idempotencyKey: string, opts?: SpaceOption) => Promise<StoreResult>} store
  * @property {(memoryId: string, opts?: SpaceOption) => Promise<void>} forget  a soft forget; a memory already absent is not an error
  */
@@ -295,15 +301,15 @@ export function createBrainClient(opts) {
     },
     async recall(query, maxResults, o = {}) {
       const choice = o.space ?? "project";
-      if (choice === "project" && !opts.hasProject) return [];
+      if (choice === "project" && !opts.hasProject) return { hits: [] };
       const space = target(choice, false);
       // A project that has stored nothing has no space to recall from.
-      if (space === undefined) return [];
+      if (space === undefined) return { hits: [] };
       const result = await call("/v1/recall", (signal) =>
         inSpace(space).recall({ query, maxResults }, { signal }),
       );
       const memories = Array.isArray(result?.memories) ? result.memories : [];
-      return memories
+      const hits = memories
         .filter(
           (m) =>
             m &&
@@ -316,6 +322,9 @@ export function createBrainClient(opts) {
           similarity_score:
             typeof m.similarityScore === "number" ? m.similarityScore : undefined,
         }));
+      return typeof result?.degraded === "string"
+        ? { hits, degraded: result.degraded }
+        : { hits };
     },
     async store(text, idempotencyKey, o = {}) {
       const space = claimed(target(o.space ?? "project", true));

@@ -61,7 +61,7 @@ function fakeClient(
       ops.push({ op: "recall", arg: query, space: o.space });
       const e = opts.recallError?.();
       if (e) throw e;
-      return opts.hits?.(query, o.space) ?? [];
+      return { hits: opts.hits?.(query, o.space) ?? [] };
     },
     async store(text: string, _key: string, o: { space: Space }) {
       ops.push({ op: "store", arg: text, space: o.space });

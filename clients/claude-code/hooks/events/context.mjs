@@ -2,7 +2,7 @@
 /**
  * What every event handler shares: the hook input and dependency types, the
  * spaces and subject a session addresses, recall across the project and
- * personal spaces, the one-per-session notice, the stdout document, and a
+ * personal spaces and what an incomplete recall means, the one-per-session notice, the stdout document, and a
  * Brain client bound to the configured backend, spaces, subject and deadline.
  */
 
@@ -174,6 +174,36 @@ export function client(deps, timeoutMs = deps.cfg.timeoutMs, input = {}) {
   });
 }
 
+/**
+ * What each degraded recall means for the memories shown, in plain words.
+ * A value this plugin does not know (the SDK's `unknown`) still says the
+ * answer may be incomplete.
+ */
+const DEGRADED = /** @type {Record<string, string>} */ ({
+  semantic_unavailable:
+    "Brain recalled without semantic search (its embedding endpoint did not answer), so a match may be missing.",
+  semantic_partial:
+    "Brain's semantic search stopped at its deadline before scoring every memory, so a match may be missing.",
+  semantic_approximate:
+    "Brain's semantic candidates came from the approximate index, so a match may be missing.",
+  graph_walk:
+    "Brain's walk of related facts stopped at its deadline, so a connection may be missing.",
+});
+
+/**
+ * The note telling Claude that a recall answered incompletely, one line per
+ * distinct reason; "" when every recall was complete.
+ * @param {ReadonlyArray<string>} degraded  the SDK's degraded values, one per recall that reported one
+ */
+export function degradedNote(degraded) {
+  const lines = [...new Set(degraded)].map(
+    (d) =>
+      DEGRADED[d] ??
+      "Brain answered recall without part of its search, so a match may be missing.",
+  );
+  return lines.join("\n");
+}
+
 /** @param {string} text */
 function sameText(text) {
   return text.toLowerCase().replace(/\s+/g, " ").trim();
@@ -184,7 +214,8 @@ function sameText(text) {
  * once when both are the same space (a space key). A personal memory
  * repeating a project memory (same id or same text) is dropped. A failed space contributes nothing and is logged, and `failed`
  * says so; a space Brain stayed busy for is skipped, and the client has
- * already logged it once.
+ * already logged it once. `degraded` lists what each space's recall
+ * answered without, when it reported that.
  * @param {import("../brain/index.mjs").BrainClient} brain
  * @param {string} query
  * @param {number} maxResults  per space
@@ -196,7 +227,9 @@ export async function recallSpaces(brain, query, maxResults, log) {
   const [project, personal] = await Promise.allSettled([
     brain.recall(query, maxResults, { space: "project" }),
     oneSpace
-      ? Promise.resolve([])
+      ? Promise.resolve(
+          /** @type {import("../brain/index.mjs").RecallResult} */ ({ hits: [] }),
+        )
       : brain.recall(query, maxResults, { space: "personal" }),
   ]);
   let failed = false;
@@ -212,13 +245,19 @@ export async function recallSpaces(brain, query, maxResults, log) {
       });
     }
   }
-  const projectHits = project.status === "fulfilled" ? project.value : [];
+  /** @type {string[]} */
+  const degraded = [];
+  for (const r of [project, personal]) {
+    if (r.status === "fulfilled" && r.value.degraded !== undefined)
+      degraded.push(r.value.degraded);
+  }
+  const projectHits = project.status === "fulfilled" ? project.value.hits : [];
   const seenIds = new Set(projectHits.map((h) => h.memory_id));
   const seenText = new Set(projectHits.map((h) => sameText(h.text)));
-  const personalHits = (personal.status === "fulfilled" ? personal.value : []).filter(
-    (h) => !seenIds.has(h.memory_id) && !seenText.has(sameText(h.text)),
-  );
-  return { project: projectHits, personal: personalHits, failed };
+  const personalHits = (
+    personal.status === "fulfilled" ? personal.value.hits : []
+  ).filter((h) => !seenIds.has(h.memory_id) && !seenText.has(sameText(h.text)));
+  return { project: projectHits, personal: personalHits, failed, degraded };
 }
 
 /**

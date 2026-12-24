@@ -156,7 +156,7 @@ describe("a busy Brain", () => {
     const got = await brainClient(limited.fetchImpl, 3000).recall("q", 5, {
       space: "personal",
     });
-    expect(got).toHaveLength(1);
+    expect(got.hits).toHaveLength(1);
     expect(limited.calls).toHaveLength(2);
     expect(sessionHealth(dataDir, "sess-busy").blocked()).toBeUndefined();
 
@@ -189,7 +189,7 @@ describe("a busy Brain", () => {
     const brain = brainClient(abortable, 1500, log);
     const got = await recallSpaces(brain, "where are invoices stored?", 10, log);
 
-    expect(got).toEqual({ project: [], personal: [], failed: false });
+    expect(got).toEqual({ project: [], personal: [], failed: false, degraded: [] });
     expect(calls).toHaveLength(4);
     expect(lines.filter((l) => l.level === "error").map((l) => l.msg)).toEqual([
       "brain busy; skipped for this hook run",
