@@ -3,9 +3,13 @@
  */
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse } from "jsonc-parser";
+import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import { codexConfigPath, probeCodex, writeCodexConfig } from "./codex-config.js";
+import { identity, optionalText } from "./install-ownership.js";
 import {
   WriteError,
   bearerOf,
@@ -637,6 +641,100 @@ export function ownsEntry(entry: ServerEntry): boolean {
   return [entry.command, ...(entry.args ?? [])].join(" ").includes(SERVER_PACKAGE);
 }
 
+export function serverLocation(target: ClientTarget): string {
+  const writer = target.writer;
+  switch (writer.kind) {
+    case "json":
+      return resolve(writer.path);
+    case "codex-toml":
+      return resolve(codexConfigPath());
+    case "plugin":
+      return resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
+  }
+}
+
+function configuredServers(target: ClientTarget): Record<string, unknown> {
+  const writer = target.writer;
+  if (writer.kind === "plugin") throw new Error("Plugin options are opaque");
+  const source = optionalText(serverLocation(target));
+  if (source === undefined) return {};
+  const errors: Parameters<typeof parse>[1] = [];
+  const config: unknown =
+    writer.kind === "json"
+      ? parse(source.trim() ? source : "{}", errors, { allowTrailingComma: true })
+      : getStaticTOMLValue(parseTOML(source));
+  if (errors.length || !isRecord(config)) throw new Error("Unreadable MCP config");
+  const servers = config[writer.kind === "json" ? writer.key : "mcp_servers"];
+  if (servers === undefined) return {};
+  if (!isRecord(servers)) throw new Error("Unreadable MCP servers");
+  return servers;
+}
+
+export function serverIdentity(target: ClientTarget): string | undefined {
+  const writer = target.writer;
+  if (writer.kind !== "plugin") {
+    const entry = configuredServers(target)[SERVER_NAME];
+    return entry === undefined ? undefined : identity(entry);
+  }
+  if (!available(writer.bin)) throw new Error("Claude Code is unavailable");
+  const listed = run(writer.bin, ["plugin", "list", "--json"], { timeoutMs: 30_000 });
+  const plugins = jsonFrom(listed);
+  if (listed.code !== 0 || !Array.isArray(plugins))
+    throw new Error("Unreadable plugin list");
+  const matching = plugins.filter(
+    (entry) => isRecord(entry) && entry.id === `${PLUGIN}@${MARKETPLACE}`,
+  );
+  if (matching.length === 0) return undefined;
+  const [plugin] = matching;
+  const market = marketplaceState(writer.bin);
+  if (
+    matching.length !== 1 ||
+    !isRecord(plugin) ||
+    plugin.scope !== "user" ||
+    market.kind !== "ours"
+  ) {
+    throw new Error("Ambiguous Brain plugin");
+  }
+  return identity([
+    market.where,
+    plugin.version,
+    plugin.installPath,
+    plugin.readFromFolder,
+  ]);
+}
+
+export function mightUseCredential(
+  target: ClientTarget,
+  key: string,
+  excludeBrain: boolean,
+): boolean {
+  if (target.writer.kind === "plugin") {
+    if (
+      !available(target.writer.bin) &&
+      !detect(target) &&
+      !existsSync(serverLocation(target))
+    )
+      return false;
+    return (
+      serverIdentity(target) !== undefined ||
+      storedConfigRemains(target.writer.bin, `${PLUGIN}@${MARKETPLACE}`) ||
+      [
+        join(homedir(), ".claude.json"),
+        join(serverLocation(target), ".claude.json"),
+      ].some((path) => optionalText(path)?.includes(key))
+    );
+  }
+  const servers = configuredServers(target);
+  return Object.entries(servers).some(([name, entry]) => {
+    if (excludeBrain && name === SERVER_NAME) return false;
+    const config = JSON.stringify(entry);
+    return (
+      config.includes(key) ||
+      /\$|bearer_token_env_var|env_http_headers|env_vars/.test(config)
+    );
+  });
+}
+
 /** Undo what {@link install} did to `target`. */
 export function uninstall(target: ClientTarget, dryRun: boolean): Removal {
   const writer = target.writer;
@@ -697,11 +795,15 @@ function fromCli(target: ClientTarget, bin: string, dryRun: boolean): Removal {
       detail: `\`${bin}\` is not on PATH, so its config could not be edited — remove the "${SERVER_NAME}" server by hand`,
     };
   }
-  if (!inspect(target, SERVER_NAME).configured) {
+  try {
+    if (serverIdentity(target) === undefined) {
+      return { client: target, status: "absent", detail: "No Brain MCP entry in Codex." };
+    }
+  } catch {
     return {
       client: target,
-      status: "absent",
-      detail: `no "${SERVER_NAME}" server in \`${bin} mcp list\``,
+      status: "failed",
+      detail: "Could not read the Codex MCP entry.",
     };
   }
   if (dryRun) {
@@ -738,7 +840,9 @@ function fromPlugin(target: ClientTarget, bin: string, dryRun: boolean): Removal
     return { client: target, status: "would", detail: `would uninstall plugin ${id}` };
   }
 
-  const result = run(bin, ["plugin", "uninstall", id, "--json"], { timeoutMs: 60_000 });
+  const result = run(bin, ["plugin", "uninstall", id, "--scope", "user", "--json"], {
+    timeoutMs: 60_000,
+  });
   switch (pluginOutcome(result)) {
     case "absent":
       return {
@@ -758,19 +862,7 @@ function fromPlugin(target: ClientTarget, bin: string, dryRun: boolean): Removal
       break;
   }
 
-  // Asked rather than assumed: whether uninstalling a plugin also drops the
-  // options it had stored is Claude Code's business, and the only honest way
-  // to report it is to look. When it can still be read back, it is a leftover
-  // credential and worth a line; when the plugin is gone the question has no
-  // answer from out here, and `disconnect` says so once at the end instead of
-  // claiming either way.
-  return {
-    client: target,
-    status: "removed",
-    detail: storedConfigRemains(bin, id)
-      ? `plugin ${id} removed — it still has stored options; clear them with \`${bin} plugin configure ${id}\``
-      : `plugin ${id} removed`,
-  };
+  return { client: target, status: "removed", detail: `plugin ${id} removed` };
 }
 
 /**
@@ -788,7 +880,7 @@ function pluginOutcome(result: RunResult): "ok" | "absent" | "failed" {
   if (isRecord(parsed)) {
     const outcome = typeof parsed.outcome === "string" ? parsed.outcome : undefined;
     const code = typeof parsed.failureCode === "string" ? parsed.failureCode : undefined;
-    if (outcome === "ok") return "ok";
+    if (outcome === "ok" && result.code === 0) return "ok";
     if (code === "not_installed" || code === "not_configured") return "absent";
     if (outcome === "failed") return "failed";
   }
@@ -812,7 +904,12 @@ export function storedConfigRemains(bin: string, id: string): boolean {
 export function pluginsFrom(bin: string, marketplace: string): string[] | undefined {
   const listed = run(bin, ["plugin", "list", "--json"], { timeoutMs: 30_000 });
   const parsed = jsonFrom(listed);
-  if (!Array.isArray(parsed)) return undefined;
+  if (
+    listed.code !== 0 ||
+    !Array.isArray(parsed) ||
+    !parsed.every((entry) => isRecord(entry) && typeof entry.id === "string")
+  )
+    return undefined;
   return parsed.flatMap((entry) =>
     isRecord(entry) &&
     typeof entry.id === "string" &&
@@ -838,7 +935,8 @@ export function removeMarketplace(
   if (!available(bin)) {
     return { status: "absent", detail: `\`${bin}\` is not on PATH` };
   }
-  const state = marketplaceState(bin);
+  const state = findMarketplace(bin, MARKETPLACE);
+  if (!state) return { status: "failed", detail: "could not read the marketplace list" };
   if (state.kind === "absent") {
     return { status: "absent", detail: `marketplace ${MARKETPLACE} is not registered` };
   }
@@ -852,7 +950,7 @@ export function removeMarketplace(
   const remaining = pluginsFrom(bin, MARKETPLACE);
   if (remaining === undefined) {
     return {
-      status: "kept",
+      status: "failed",
       detail: `could not read the plugin list, so marketplace ${MARKETPLACE} was left alone`,
     };
   }

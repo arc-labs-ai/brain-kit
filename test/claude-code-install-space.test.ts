@@ -93,12 +93,16 @@ if (args[0] === "--version") {
   }
 } else if (command === "plugin list") {
   const listing = JSON.parse(fs.readFileSync(${JSON.stringify(join(home, "listing.json"))}, "utf8"));
-  console.log(JSON.stringify(listing.records));
+  if (!process.env.FIXTURE_CLAUDE_FRESH_INSTALL || fs.existsSync(process.env.FIXTURE_CLAUDE_FRESH_INSTALL)) {
+    console.log(JSON.stringify(listing.records));
+  } else console.log("[]");
   process.exitCode = listing.code;
 } else if (command === "plugin install" && args[2] === ${JSON.stringify(ID)}) {
   if (process.env.FIXTURE_CLAUDE_INSTALL === "fails") {
     console.error("native install refused", ${JSON.stringify(KEY)});
     process.exitCode = 1;
+  } else if (process.env.FIXTURE_CLAUDE_FRESH_INSTALL) {
+    fs.writeFileSync(process.env.FIXTURE_CLAUDE_FRESH_INSTALL, "installed");
   }
 } else if (command === "plugin configure" && args[2] === ${JSON.stringify(ID)} && args[3] === "--values-stdin") {
   const values = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -397,6 +401,7 @@ if (args[0] === "--version") {
   });
 
   it("reports an old plugin and still configures Cursor through connect", async () => {
+    vi.stubEnv("FIXTURE_CLAUDE_FRESH_INSTALL", join(home, "installed"));
     listing([userPlugin()]);
     writeFileSync(
       manifestPath,

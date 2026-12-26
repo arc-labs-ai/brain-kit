@@ -1,17 +1,16 @@
-/**
- * Removal, and the line it must not cross.
- *
- * `disconnect` deletes things out of files that belong to the user. Every test
- * here is about the same question: can it tell what it wrote from what it
- * found? The failure these guard against is not "it left something behind" —
- * that is visible and annoying. It is "it deleted somebody's unrelated server
- * called `brain`", which is invisible and permanent.
- */
-
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { main } from "../src/cli.js";
 import {
   type ClientTarget,
   type ConfigFile,
@@ -24,10 +23,7 @@ import {
   uninstall,
 } from "../src/clients/index.js";
 import { installSkills, removeSkills } from "../src/clients/skills.js";
-import { type DisconnectOptions, disconnect } from "../src/commands/disconnect.js";
 import { PACKAGE_VERSION } from "../src/version.js";
-
-const BRAIN_CLIENT = `brain-cli/${PACKAGE_VERSION}`;
 
 const OURS_REMOTE = {
   url: "https://mcp.stg.arc-labs.ai/mcp",
@@ -247,130 +243,290 @@ describe("removing the shared skills", () => {
   });
 });
 
-describe("revoking the key before cleaning up", () => {
-  const BACKEND = "https://gateway.example.test";
+describe("managed disconnect through the CLI", () => {
+  const backend = "http://127.0.0.1:8080";
+  const mcp = "http://127.0.0.1:8765/mcp";
+  const key = "brain_disposable_fixture";
   let home: string;
   let cursor: string;
+  let codex: string;
+  let ownership: string;
+  let fetch: ReturnType<typeof fixture>;
+  let revokeStatus: number;
+
+  function fixture() {
+    return vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.origin !== backend) throw new Error("Unexpected fixture origin");
+      if (url.pathname === "/v1/connect/keys/self") {
+        expect(init?.method).toBe("DELETE");
+        expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${key}`);
+        return new Response(null, { status: revokeStatus });
+      }
+      if (url.pathname === "/v1/connect/config") {
+        return Response.json({ backend_url: backend, mcp_url: mcp });
+      }
+      if (url.pathname === "/v1/whoami") {
+        return Response.json({ namespace: "fixture", space: "personal" });
+      }
+      if (url.pathname === "/v1/connect/sessions") {
+        return Response.json(
+          {
+            session_id: "fixture",
+            session_secret: "fixture-secret",
+            user_code: "WXYZ-2345",
+            approve_url: `${backend}/approve`,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          },
+          { status: 201, headers: { Location: "/v1/connect/sessions/fixture" } },
+        );
+      }
+      if (url.pathname === "/v1/connect/sessions/fixture/stream") {
+        return new Response("event: approved\n\n", {
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      if (url.pathname === "/v1/connect/sessions/fixture/claim") {
+        return Response.json({
+          id: "key-fixture",
+          api_key: key,
+          namespace: "fixture",
+          space: "personal",
+          backend_url: backend,
+          mcp_url: mcp,
+        });
+      }
+      if (init?.method === "PATCH") return Response.json({ status: "reported" });
+      throw new Error(`Unexpected fixture request: ${url.pathname}`);
+    });
+  }
+
+  const run = (...args: string[]) => main(args, PACKAGE_VERSION, Readable.from([key]));
+  const connect = (...args: string[]) =>
+    run("connect", "--local", "--no-browser", ...args);
+  const remove = (...args: string[]) => run("disconnect", ...args);
+  const revocations = () =>
+    fetch.mock.calls.filter(([, init]) => init?.method === "DELETE").length;
+  const cursorServer = () => readServer(file(cursor), SERVER_NAME);
+  const codexServer = () => codexKey(codex).kind;
+  const guide = () => join(dirname(codex), "AGENTS.md");
 
   beforeEach(() => {
-    home = mkdtempSync(join(tmpdir(), "brain-disconnect-revoke-"));
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
+    home = mkdtempSync(join(tmpdir(), "brain-managed-disconnect-"));
+    cursor = join(home, ".cursor", "mcp.json");
+    codex = join(home, ".codex", "config.toml");
+    ownership = join(home, ".brain", "install-ownership.json");
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "codex"),
+      String.raw`#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const [area, action, name] = process.argv.slice(2);
+if (area === "--version") console.log("codex-cli 0.50.0");
+else if (area === "mcp" && action === "remove" && name === "brain") {
+  if (process.env.FIXTURE_REMOVE_FAIL) process.exit(1);
+  const config = path.join(process.env.CODEX_HOME, "config.toml");
+  const contents = fs.readFileSync(config, "utf8");
+  fs.writeFileSync(config, contents.split(/^\[mcp_servers\.brain\]/m)[0]);
+} else process.exit(2);
+`,
+      { mode: 0o700 },
+    );
+    for (const [name, value] of Object.entries({
+      HOME: home,
+      USERPROFILE: home,
+      CODEX_HOME: dirname(codex),
+      CLAUDE_CONFIG_DIR: join(home, ".claude"),
+      COPILOT_HOME: join(home, ".copilot"),
+      XDG_CONFIG_HOME: join(home, ".config"),
+      APPDATA: join(home, "appdata"),
+      PATH: bin,
+      BRAIN_MCP_API_KEY: undefined,
+      BRAIN_MCP_BACKEND_URL: undefined,
+      BRAIN_MCP_URL: undefined,
+      FIXTURE_REMOVE_FAIL: undefined,
+    }))
+      vi.stubEnv(name, value);
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    mkdirSync(join(home, ".cursor"), { recursive: true });
-    cursor = join(home, ".cursor", "mcp.json");
-    writeFileSync(cursor, JSON.stringify({ mcpServers: { [SERVER_NAME]: OURS_REMOTE } }));
+    revokeStatus = 204;
+    fetch = fixture();
+    vi.stubGlobal("fetch", fetch);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
   });
 
-  function hasServer(): boolean {
-    return readServer({ path: cursor, key: "mcpServers" }, SERVER_NAME) !== undefined;
-  }
-
-  function options(overrides: Partial<DisconnectOptions>): DisconnectOptions {
-    return {
-      clients: ["cursor"],
-      keepSkills: true,
-      dryRun: false,
-      apiKey: undefined,
-      backendUrl: BACKEND,
-      keepKey: false,
-      ...overrides,
-    };
-  }
-
-  /** A server answering every revoke with `status`, noting the config at the time. */
-  function server(status: number) {
-    const serverAtCall: boolean[] = [];
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
-      serverAtCall.push(hasServer());
-      return status === 204
-        ? new Response(null, { status })
-        : Response.json(
-            { code: "fixture", detail: "fixture refusal" },
-            { status, headers: { "content-type": "application/problem+json" } },
-          );
-    });
-    return { fetch, serverAtCall };
-  }
-
-  it("revokes_then_cleans", async () => {
-    const { fetch, serverAtCall } = server(204);
-    expect(await disconnect(options({ fetch }))).toBe(0);
-
-    expect(fetch).toHaveBeenCalledTimes(1);
-    const [url, init] = fetch.mock.calls[0] ?? [];
-    expect(String(url)).toBe(`${BACKEND}/v1/connect/keys/self`);
-    expect(init?.method).toBe("DELETE");
-    const headers = new Headers(init?.headers);
-    expect(headers.get("authorization")).toBe("Bearer brain_abc123");
-    expect(headers.get("x-brain-client")).toBe(BRAIN_CLIENT);
-    // The acknowledgement came while the config still held the key.
-    expect(serverAtCall).toEqual([true]);
-    expect(hasServer()).toBe(false);
+  it("preserves a shared key and skills until the last managed client is removed", async () => {
+    mkdirSync(dirname(cursor), { recursive: true });
+    mergeServer(file(cursor), "other", OURS_LOCAL);
+    expect(await connect("--client", "cursor", "--client", "codex")).toBe(0);
+    expect(readFileSync(ownership, "utf8")).not.toContain(key);
+    expect(await remove("--client", "cursor")).toBe(0);
+    expect(cursorServer()).toBeUndefined();
+    expect(readServer(file(cursor), "other")).toEqual(OURS_LOCAL);
+    expect(codexServer()).toBe("found");
+    expect(existsSync(guide())).toBe(true);
+    expect(existsSync(join(agentSkillsDir(), "brain-memory"))).toBe(true);
+    expect(revocations()).toBe(0);
+    const configBefore = readFileSync(codex, "utf8");
+    expect(await remove("--dry-run")).toBe(0);
+    expect(readFileSync(codex, "utf8")).toBe(configBefore);
+    expect(revocations()).toBe(0);
+    writeFileSync(guide(), `User instructions.\n\n${readFileSync(guide(), "utf8")}`);
+    expect(await remove()).toBe(0);
+    expect(codexServer()).toBe("none");
+    expect(readFileSync(guide(), "utf8")).toBe("User instructions.\n");
+    expect(existsSync(join(agentSkillsDir(), "brain-memory"))).toBe(false);
+    expect(revocations()).toBe(1);
+    expect(await remove()).toBe(0);
+    expect(revocations()).toBe(1);
   });
 
   it.each([
-    [503, "an outage"],
-    [403, "a key that is not a computer key"],
-    [401, "a key this Brain does not know"],
-  ])("removes nothing when the revocation answers %i (%s)", async (status) => {
-    const { fetch } = server(status);
-    const before = readFileSync(cursor, "utf8");
-    expect(await disconnect(options({ fetch }))).toBe(1);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(readFileSync(cursor, "utf8")).toBe(before);
-  });
-
-  it("removes nothing when it cannot tell which Brain issued the key", async () => {
-    const { fetch } = server(204);
-    expect(await disconnect(options({ fetch, backendUrl: undefined }))).toBe(1);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(hasServer()).toBe(true);
-  });
-
-  it("takes the backend from a local server entry", async () => {
+    ["preserves the pre-existing marketplace", true],
+    ["removes the managed marketplace", false],
+  ])("removes Claude Code and Codex together and %s", async (_label, preexisting) => {
+    const registration = join(home, "marketplaces.json");
+    const listing = join(home, "plugins.json");
+    const checkout = process.cwd();
+    const manifest = join(checkout, "clients", "claude-code");
+    const market = [{ name: "arc-labs", path: checkout }];
+    writeFileSync(registration, JSON.stringify(preexisting ? market : []));
+    writeFileSync(listing, "[]");
     writeFileSync(
-      cursor,
-      JSON.stringify({
-        mcpServers: {
-          [SERVER_NAME]: {
-            ...OURS_LOCAL,
-            env: { ...OURS_LOCAL.env, BRAIN_MCP_BACKEND_URL: `${BACKEND}/` },
-          },
-        },
-      }),
+      join(home, "bin", "claude"),
+      String.raw`#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const command = args.slice(0, 2).join(" ");
+const registry = ${JSON.stringify(registration)};
+const plugins = ${JSON.stringify(listing)};
+if (args[0] === "--version") console.log("fixture Claude Code");
+else if (command === "mcp get") {
+  console.error('No MCP server named "brain".');
+  process.exitCode = 1;
+} else if (args.slice(0, 3).join(" ") === "plugin marketplace list") {
+  console.log(fs.readFileSync(registry, "utf8"));
+} else if (args.slice(0, 3).join(" ") === "plugin marketplace add") {
+  fs.writeFileSync(registry, JSON.stringify([{ name: "arc-labs", path: args[3] }]));
+} else if (args.slice(0, 3).join(" ") === "plugin marketplace remove") {
+  fs.writeFileSync(registry, "[]");
+  console.log(JSON.stringify({ outcome: "ok" }));
+} else if (args.slice(0, 3).join(" ") === "plugin marketplace update") {
+  console.log("{}");
+} else if (command === "plugin list") {
+  console.log(fs.readFileSync(plugins, "utf8"));
+} else if (command === "plugin install") {
+  fs.writeFileSync(plugins, JSON.stringify([{
+    id: "brain@arc-labs", scope: "user", version: "fixture",
+    installPath: ${JSON.stringify(manifest)}
+  }]));
+} else if (command === "plugin update") {
+  console.log(JSON.stringify({ updateOutcome: "up_to_date" }));
+} else if (command === "plugin configure") {
+  if (args.includes("--values-stdin")) JSON.parse(fs.readFileSync(0, "utf8"));
+  else console.log("api_key (not set)");
+} else if (command === "plugin uninstall" && args.includes("--scope") && args.includes("user")) {
+  fs.writeFileSync(plugins, "[]");
+  console.log(JSON.stringify({ outcome: "ok" }));
+} else process.exitCode = 2;
+`,
+      { mode: 0o700 },
     );
-    const { fetch } = server(204);
-    expect(await disconnect(options({ fetch, backendUrl: undefined }))).toBe(0);
-    expect(String(fetch.mock.calls[0]?.[0])).toBe(`${BACKEND}/v1/connect/keys/self`);
-    expect(hasServer()).toBe(false);
+    expect(
+      await connect("--client", "claude-code", "--client", "codex", "--key-stdin"),
+    ).toBe(0);
+    expect(JSON.parse(readFileSync(listing, "utf8"))).toHaveLength(1);
+    expect(codexServer()).toBe("found");
+    expect(await remove("--dry-run")).toBe(0);
+    expect(JSON.parse(readFileSync(listing, "utf8"))).toHaveLength(1);
+    expect(codexServer()).toBe("found");
+    expect(await remove()).toBe(0);
+    expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual([]);
+    expect(JSON.parse(readFileSync(registration, "utf8"))).toEqual(
+      preexisting ? market : [],
+    );
+    expect(codexServer()).toBe("none");
+    expect(revocations()).toBe(0);
   });
 
-  it("revokes the named key instead of the one it found", async () => {
-    const { fetch } = server(204);
-    expect(await disconnect(options({ fetch, apiKey: "brain_named" }))).toBe(0);
-    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
-    expect(headers.get("authorization")).toBe("Bearer brain_named");
+  it("leaves the supplied key active and dry-run changes no files", async () => {
+    expect(await connect("--client", "cursor", "--key-stdin")).toBe(0);
+    const before = [cursor, ownership].map((path) => readFileSync(path, "utf8"));
+    expect(await remove("--dry-run")).toBe(0);
+    expect([cursor, ownership].map((path) => readFileSync(path, "utf8"))).toEqual(before);
+    expect(await remove()).toBe(0);
+    expect(cursorServer()).toBeUndefined();
+    expect(revocations()).toBe(0);
   });
 
-  it("sends nothing and changes nothing on a dry run", async () => {
-    const { fetch } = server(204);
-    expect(await disconnect(options({ fetch, dryRun: true }))).toBe(0);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(hasServer()).toBe(true);
+  it("preserves a changed MCP entry and then preserves edited skills during cleanup", async () => {
+    expect(await connect("--client", "cursor")).toBe(0);
+    const server = cursorServer();
+    if (!server) throw new Error("Missing fixture server");
+    mergeServer(file(cursor), SERVER_NAME, OURS_REMOTE);
+    expect(await remove()).toBe(0);
+    expect(cursorServer()).toEqual(OURS_REMOTE);
+    expect(revocations()).toBe(0);
+    mergeServer(file(cursor), SERVER_NAME, server);
+    const extra = join(agentSkillsDir(), "brain-memory", "user.txt");
+    writeFileSync(extra, "user content");
+    expect(await remove("--keep-key")).toBe(0);
+    expect(readFileSync(extra, "utf8")).toBe("user content");
+    expect(cursorServer()).toBeUndefined();
+    expect(revocations()).toBe(0);
   });
 
-  it("leaves the key working with --keep-key", async () => {
-    const { fetch } = server(204);
-    expect(await disconnect(options({ fetch, keepKey: true }))).toBe(0);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(hasServer()).toBe(false);
+  it("preserves unproven installs with missing or corrupt ownership", async () => {
+    expect(await connect("--client", "cursor")).toBe(0);
+    rmSync(ownership);
+    expect(await remove("--client", "cursor")).toBe(0);
+    expect(cursorServer()).toBeDefined();
+    writeFileSync(ownership, "broken");
+    expect(await remove("--client", "cursor")).toBe(1);
+    expect(cursorServer()).toBeDefined();
+    expect(revocations()).toBe(0);
+  });
+
+  it("preserves a handoff credential when another client's config is unreadable", async () => {
+    expect(await connect("--client", "cursor")).toBe(0);
+    mkdirSync(dirname(codex), { recursive: true });
+    writeFileSync(codex, "[broken");
+    expect(await remove("--client", "cursor")).toBe(0);
+    expect(cursorServer()).toBeUndefined();
+    expect(readFileSync(codex, "utf8")).toBe("[broken");
+    expect(revocations()).toBe(0);
+  });
+
+  it("retries a failed revoke and does not repeat it after a failed local removal", async () => {
+    expect(await connect("--client", "codex")).toBe(0);
+    revokeStatus = 503;
+    expect(await remove()).toBe(1);
+    expect(codexServer()).toBe("found");
+    expect(revocations()).toBe(1);
+    revokeStatus = 204;
+    vi.stubEnv("FIXTURE_REMOVE_FAIL", "1");
+    expect(await remove()).toBe(1);
+    expect(codexServer()).toBe("found");
+    expect(revocations()).toBe(2);
+    vi.stubEnv("FIXTURE_REMOVE_FAIL", undefined);
+    expect(await remove()).toBe(0);
+    expect(codexServer()).toBe("none");
+    expect(revocations()).toBe(2);
+  });
+
+  it("refuses a managed install when ownership cannot be published", async () => {
+    mkdirSync(ownership, { recursive: true });
+    expect(await connect("--client", "cursor", "--key-stdin")).toBe(1);
+    expect(cursorServer()).toBeUndefined();
+    expect(existsSync(agentSkillsDir())).toBe(false);
   });
 });
 
@@ -451,42 +607,5 @@ describe("finding the key in Codex's config", () => {
     expect(codexKey(config)).toEqual({ kind: "none" });
     writeFileSync(config, REMOTE_TOML.replace("brain_codex1", "someone-else"));
     expect(codexKey(config)).toEqual({ kind: "none" });
-  });
-
-  function codexOptions(overrides: Partial<DisconnectOptions>): DisconnectOptions {
-    return {
-      clients: ["codex"],
-      keepSkills: true,
-      dryRun: false,
-      apiKey: undefined,
-      backendUrl: "https://gateway.example.test",
-      keepKey: false,
-      ...overrides,
-    };
-  }
-
-  it("revokes a Codex-only key before removing anything", async () => {
-    writeFileSync(config, REMOTE_TOML);
-    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
-      Response.json(
-        { code: "fixture", detail: "fixture outage" },
-        { status: 503, headers: { "content-type": "application/problem+json" } },
-      ),
-    );
-    expect(await disconnect(codexOptions({ fetch }))).toBe(1);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
-    expect(headers.get("authorization")).toBe("Bearer brain_codex1");
-    expect(readFileSync(config, "utf8")).toBe(REMOTE_TOML);
-  });
-
-  it("refuses when the key it can see cannot be read", async () => {
-    const source =
-      '[mcp_servers.brain]\nurl = "http://h/mcp"\nbearer_token_env_var = "BRAIN_CODEX_KEY"\n';
-    writeFileSync(config, source);
-    const fetch = vi.fn<typeof globalThis.fetch>();
-    expect(await disconnect(codexOptions({ fetch }))).toBe(1);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(readFileSync(config, "utf8")).toBe(source);
   });
 });

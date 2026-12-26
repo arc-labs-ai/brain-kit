@@ -238,11 +238,13 @@ describe("session guide", () => {
   it("tells Claude to rely on the injected notes and to say when a Brain call failed", () => {
     for (const distill of [true, false]) {
       const g = sessionGuide(distill);
-      expect(g).toMatch(/the notes added to each prompt are what Brain holds for it/);
-      expect(g).toMatch(/Rely on them; do not call `recall` when a task starts/);
-      expect(g).toMatch(/only when the task changes direction and no note covers it/);
-      expect(g).toMatch(/"max_results": 5\}` \(3 to 5 results\)/);
-      expect(g).toMatch(/Recalled conventions and decisions replace re-reading code/);
+      expect(g).toContain(
+        "Before work, use injected Brain context for standing conventions.",
+      );
+      expect(g).toContain(
+        'If it does not cover the task topic, call `recall` with `{"query": "<short topic>", "max_results": 5}`.',
+      );
+      expect(g).toContain("Reuse that context until the topic changes.");
       expect(g).not.toMatch(/facts are true/);
       expect(g).toMatch(/say memory was unavailable/);
       expect(g).toMatch(

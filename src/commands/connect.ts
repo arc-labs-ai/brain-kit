@@ -19,6 +19,7 @@
  */
 
 import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   type ClientTarget,
   type Outcome,
@@ -31,12 +32,21 @@ import {
   installSkills,
   instructionsFile,
   knownIds,
+  marketplaceState,
   packageSkills,
   resolveClients,
   skillArchivesDir,
   skillDirs,
 } from "../clients/index.js";
-import { serverPackageSpec } from "../clients/install.js";
+import {
+  type Artifact,
+  InstallOwnership,
+  credentialIdentity,
+  identity,
+  issuerOf,
+  lockInstallOwnership,
+} from "../clients/install-ownership.js";
+import { serverIdentity, serverLocation, serverPackageSpec } from "../clients/install.js";
 import {
   ConnectClient,
   ConnectError,
@@ -194,72 +204,190 @@ export async function connect(options: ConnectOptions): Promise<number> {
         ),
   );
 
-  section(options.dryRun ? "would configure" : "configured");
-  const outcomes: Outcome[] = present.map((t) =>
-    installForConnect(t, spec, options.dryRun),
-  );
-  const failed = outcomes.filter((o) => o.status === "failed");
-  const configured = outcomes.filter((o) => o.status === "configured");
-  if (!options.dryRun && reportApps) {
+  let release: (() => void) | undefined;
+  try {
+    if (!options.dryRun) release = lockInstallOwnership();
     try {
-      await reportApps({
-        configured: configured.map((outcome) => outcome.client.id),
-        failed: failed.map((outcome) => outcome.client.id),
-      });
-    } catch {
-      item("warn", "app report", "Could not send installation results to Brain.");
+      return await configure(options, present, grant, spec, reportApps);
+    } finally {
+      release?.();
     }
-  }
-  for (const outcome of outcomes) {
-    item(markOf(outcome.status), outcome.client.label, outcome.detail);
-  }
-
-  // Skills last, into the directories the clients found here actually read.
-  // Dropping files into a directory nothing on this machine reads is litter.
-  const dirs = skillDirs(present);
-  if (dirs.length > 0) {
-    for (const skill of installSkills(options.dryRun, dirs)) {
-      item(
-        skill.status === "failed" ? "fail" : skill.status === "skipped" ? "skip" : "ok",
-        `skill: ${skill.name}`,
-        skill.detail,
-      );
-    }
-  }
-
-  // A client with no hooks uses Brain only when the model decides to. One that
-  // reads a user-level instructions file every session gets the standing
-  // instruction to recall and remember, once per file.
-  const files = new Set(
-    present
-      .filter(
-        (client) => options.dryRun || configured.some((o) => o.client.id === client.id),
-      )
-      .flatMap((client) => instructionsFile(client.id) ?? []),
-  );
-  for (const file of files) {
-    const written = installInstructions(file, options.dryRun);
-    item(
-      written.status === "failed" ? "fail" : written.status === "skipped" ? "skip" : "ok",
-      "instructions",
-      written.detail,
+  } catch {
+    problem(
+      "Could not complete the managed installation.",
+      "Check ~/.brain and run connect again.",
     );
+    return 1;
+  }
+}
+
+async function configure(
+  options: ConnectOptions,
+  present: ClientTarget[],
+  grant: ConnectGrant | Preview,
+  spec: ServerSpec,
+  reportApps: BrowserHandoff["reportApps"] | undefined,
+): Promise<number> {
+  let ownership: InstallOwnership | undefined;
+  if (!options.dryRun) {
+    try {
+      ownership = new InstallOwnership();
+      ownership.prepare();
+    } catch {
+      problem(
+        "Could not save installation ownership.",
+        "Check ~/.brain and run connect again.",
+      );
+      return 1;
+    }
+  }
+  const issuer = issuerOf(options.backendUrl);
+  const credential = credentialIdentity(issuer, grant.apiKey);
+  section(options.dryRun ? "would configure" : "configuration");
+  const outcomes: Outcome[] = present.map((target) => {
+    if (!ownership) return installForConnect(target, spec, true);
+    try {
+      const location = serverLocation(target);
+      const previous = ownership.get(target.id);
+      const current = serverIdentity(target);
+      if (
+        (previous && previous.location !== location) ||
+        (current !== undefined && current !== previous?.server)
+      ) {
+        return {
+          client: target,
+          status: "failed",
+          detail: "An existing Brain entry has no matching ownership record.",
+        };
+      }
+      const marketBefore =
+        target.writer.kind === "plugin" ? marketplaceState(target.writer.bin) : undefined;
+      const outcome = installForConnect(target, spec, false);
+      if (outcome.status !== "configured") return outcome;
+      const server = serverIdentity(target);
+      if (server === undefined) throw new Error("Missing configured server");
+      const artifacts = [...(previous?.artifacts ?? [])];
+      if (target.writer.kind === "plugin" && marketBefore?.kind === "absent") {
+        const market = marketplaceState(target.writer.bin);
+        if (market.kind === "ours" && market.where) {
+          artifacts.push({
+            kind: "marketplace",
+            path: location,
+            identity: identity(market.where),
+          });
+        }
+      }
+      ownership.save({
+        client: target.id,
+        issuer,
+        credential,
+        origin:
+          options.apiKey !== undefined ||
+          (previous?.credential === credential && previous.origin === "supplied")
+            ? "supplied"
+            : "handoff",
+        server,
+        location,
+        revoked: false,
+        artifacts,
+      });
+      return outcome;
+    } catch {
+      return {
+        client: target,
+        status: "failed",
+        detail: "Could not establish installation ownership.",
+      };
+    }
+  });
+  const artifactFailures = new Set<ClientTarget>();
+  function reportArtifact(
+    clients: ClientTarget[],
+    status: ReturnType<typeof installInstructions>["status"],
+    piece: string,
+    detail: string,
+  ): void {
+    if (status === "failed") {
+      for (const client of clients) artifactFailures.add(client);
+    }
+    item(
+      status === "failed" ? "fail" : status === "skipped" ? "skip" : "ok",
+      `${clients.map((client) => client.label).join(", ")} — ${piece}`,
+      detail,
+    );
+  }
+
+  function ownArtifact(
+    kind: Artifact["kind"],
+    path: string,
+    clients: ClientTarget[],
+    created: boolean,
+  ): void {
+    if (!ownership || clients.length === 0) return;
+    try {
+      ownership.recordArtifact(
+        kind,
+        path,
+        clients.map((client) => client.id),
+        created,
+      );
+    } catch {
+      reportArtifact(clients, "failed", `${kind} ownership`, `Could not record ${path}.`);
+    }
+  }
+
+  const recipients = options.dryRun
+    ? present
+    : outcomes
+        .filter((outcome) => outcome.status === "configured")
+        .map((outcome) => outcome.client);
+  for (const dir of skillDirs(recipients)) {
+    const clients = recipients.filter(
+      (target) => target.skills.kind === "directory" && target.skills.path === dir,
+    );
+    for (const skill of installSkills(options.dryRun, [dir])) {
+      if (skill.status === "installed" || skill.status === "updated") {
+        ownArtifact("skill", skill.detail, clients, skill.status === "installed");
+      }
+      reportArtifact(clients, skill.status, `skills: ${skill.name}`, skill.detail);
+    }
+  }
+
+  const instructions = recipients.map((client) => ({
+    client,
+    file: instructionsFile(client.id),
+  }));
+  const files = new Set(instructions.flatMap(({ file }) => file ?? []));
+  for (const file of files) {
+    const clients = instructions
+      .filter((entry) => entry.file === file)
+      .map((entry) => entry.client);
+    const written = installInstructions(file, options.dryRun);
+    if (!options.dryRun && written.status !== "failed") {
+      ownArtifact("instructions", file, clients, written.status === "installed");
+    }
+    reportArtifact(clients, written.status, "instructions", written.detail);
   }
 
   // A client that takes skills only as uploads gets the archives built; the
   // upload is the one step left to the user, so it names the folder to drag from.
-  const uploads = present.filter((client) => client.skills.kind === "upload");
+  const uploads = recipients.filter((client) => client.skills.kind === "upload");
   if (uploads.length > 0) {
     const archives = skillArchivesDir();
     const built = packageSkills(options.dryRun, archives);
     for (const archive of built) {
-      item(
-        archive.status === "failed"
-          ? "fail"
-          : archive.status === "skipped"
-            ? "skip"
-            : "ok",
-        `archive: ${archive.name}`,
+      if (!options.dryRun && archive.status !== "failed") {
+        ownArtifact(
+          "archive",
+          join(archives, `${archive.name}.zip`),
+          uploads,
+          archive.status === "installed",
+        );
+      }
+      reportArtifact(
+        uploads,
+        archive.status,
+        `skills archive: ${archive.name}`,
         archive.detail,
       );
     }
@@ -273,11 +401,37 @@ export async function connect(options: ConnectOptions): Promise<number> {
     }
   }
 
+  const failed: ClientTarget[] = [];
+  const configured: ClientTarget[] = [];
+  for (const { client, status, detail } of outcomes) {
+    if (artifactFailures.has(client)) {
+      failed.push(client);
+      continue;
+    }
+    if (status === "failed") failed.push(client);
+    if (status === "configured") configured.push(client);
+    item(
+      markOf(status),
+      client.label,
+      status === "configured" ? `installed — ${detail}` : detail,
+    );
+  }
+
   if (options.dryRun) {
     nextSteps("dry run", ["Nothing was written. Drop --dry-run to apply the above."]);
     return 0;
   }
 
+  if (reportApps) {
+    try {
+      await reportApps({
+        configured: configured.map((client) => client.id),
+        failed: failed.map((client) => client.id),
+      });
+    } catch {
+      item("warn", "app report", "Could not send installation results to Brain.");
+    }
+  }
   if (configured.length > 0) {
     // The restart is the step people miss, so it is first and it names the
     // action for each client rather than saying "restart your clients" — a
@@ -285,8 +439,8 @@ export async function connect(options: ConnectOptions): Promise<number> {
     // running still knows nothing about Brain, and some of them pick the
     // change up with less than a restart.
     const steps = ["Pick up the new server:"];
-    for (const outcome of configured) {
-      steps.push(dim(`  ${outcome.client.label} — ${outcome.client.restart}`));
+    for (const client of configured) {
+      steps.push(dim(`  ${client.label} — ${client.restart}`));
     }
 
     steps.push(

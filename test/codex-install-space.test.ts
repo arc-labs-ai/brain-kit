@@ -169,14 +169,11 @@ describe.skipIf(process.platform === "win32")("Codex install", () => {
         return true;
       });
       const runConnect = connectFixture();
-      await runConnect();
-      expect(output).toContain(
-        blocked === "skills" ? "skill: brain-memory" : "instructions",
-      );
+      expect(await runConnect()).toBe(1);
       expect(output).toMatch(
         blocked === "skills"
-          ? /✗ skill: brain-memory[^\n]*\b(?:EEXIST|ENOTDIR)\b/
-          : /✗ instructions[^\n]*\bEISDIR\b/,
+          ? /✗ Codex CLI — skills: brain-memory[^\n]*\b(?:EEXIST|ENOTDIR)\b/
+          : /✗ Codex CLI — instructions[^\n]*\bEISDIR\b/,
       );
       expect(brainEntry(path).http_headers["X-Brain-Space"]).toBe(fixed.space);
       if (blocked === "skills") expect(readFileSync(obstruction)).toEqual(original);
