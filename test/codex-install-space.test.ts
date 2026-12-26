@@ -19,7 +19,10 @@ import { bundledSkillsDir, detect, install, targetById } from "../src/clients/in
 import { BRAIN_INSTRUCTIONS } from "../src/clients/instructions.js";
 import type { RemoteSpec } from "../src/clients/targets.js";
 import { connect } from "../src/commands/connect.js";
+import { disconnect } from "../src/commands/disconnect.js";
 
+const subjectHeaderName = "X-Brain-Subject";
+const subjectHeader = { [subjectHeaderName]: "user" };
 const key = "brain_sk_codex_fixture";
 const remote: RemoteSpec = {
   transport: "http",
@@ -121,7 +124,7 @@ describe.skipIf(process.platform === "win32")("Codex install", () => {
   }
 
   it.each([false, true])(
-    "installs and repeats connect with custom home=%s",
+    "installs, retains and removes the default subject with custom home=%s",
     async (custom) => {
       const profile = custom ? join(home, "custom-codex") : dirname(path);
       if (custom) vi.stubEnv("CODEX_HOME", profile);
@@ -138,7 +141,11 @@ describe.skipIf(process.platform === "win32")("Codex install", () => {
       expect(await runConnect()).toBe(0);
       expect(brainEntry(config)).toEqual({
         url: remote.url,
-        http_headers: { Authorization: `Bearer ${key}`, "X-Brain-Space": fixed.space },
+        http_headers: {
+          ...subjectHeader,
+          Authorization: `Bearer ${key}`,
+          "X-Brain-Space": fixed.space,
+        },
       });
       const installedConfig = readFileSync(config, "utf8");
       const installedInstructions = readFileSync(instructions, "utf8");
@@ -156,6 +163,34 @@ describe.skipIf(process.platform === "win32")("Codex install", () => {
       expect(readFileSync(instructions, "utf8")).toBe(installedInstructions);
       expect(readFileSync(userSkill, "utf8")).toBe("My skill");
       expectSkills();
+
+      writeFileSync(
+        bin,
+        String.raw`#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const [area, action, name] = process.argv.slice(2);
+if (area !== "mcp" || action !== "remove" || name !== "brain") process.exit(2);
+const config = path.join(process.env.CODEX_HOME || path.join(process.env.HOME, ".codex"), "config.toml");
+const contents = fs.readFileSync(config, "utf8");
+fs.writeFileSync(config, contents.split(/^\[mcp_servers\.brain\]/m)[0]);
+`,
+        { mode: 0o700 },
+      );
+      expect(
+        await disconnect({
+          clients: ["codex"],
+          keepSkills: false,
+          dryRun: false,
+          apiKey: undefined,
+          backendUrl: undefined,
+          keepKey: true,
+        }),
+      ).toBe(0);
+      const remaining = readFileSync(config, "utf8");
+      expect(getStaticTOMLValue(parseTOML(remaining)).mcp_servers?.brain).toBeUndefined();
+      expect(remaining).not.toContain(subjectHeaderName);
+      if (custom) expect(remaining).toBe(original.toString());
     },
   );
 
@@ -228,12 +263,12 @@ exit ${status}
         status: "configured",
         detail: `configured ${path} — ${transport}`,
       });
-      const bearer = { Authorization: `Bearer ${key}` };
+      const headers = { Authorization: `Bearer ${key}`, ...subjectHeader };
       const env = { BRAIN_MCP_BACKEND_URL: remote.backendUrl, BRAIN_MCP_API_KEY: key };
       if (transport === "remote over HTTP") {
         expect(brainEntry(path)).toEqual({
           url: remote.url,
-          http_headers: { ...bearer, "X-Brain-Space": fixed.space },
+          http_headers: { ...headers, "X-Brain-Space": fixed.space },
         });
       } else {
         expect(brainEntry(path)).toEqual({
@@ -246,7 +281,7 @@ exit ${status}
 
       expect(install(target, remote, false).status).toBe("configured");
       if (transport === "remote over HTTP") {
-        expect(brainEntry(path)).toEqual({ url: remote.url, http_headers: bearer });
+        expect(brainEntry(path)).toEqual({ url: remote.url, http_headers: headers });
       } else {
         expect(brainEntry(path)).toEqual({
           command: "npx",
@@ -320,7 +355,11 @@ exit ${status}
     expect(brainEntry(path)).toEqual({
       startup_timeout_sec: 11,
       url: remote.url,
-      http_headers: { Authorization: `Bearer ${key}`, "X-Brain-Space": fixed.space },
+      http_headers: {
+        ...subjectHeader,
+        Authorization: `Bearer ${key}`,
+        "X-Brain-Space": fixed.space,
+      },
     });
     expect(readFileSync(path, "utf8").startsWith(original.toString())).toBe(true);
   });

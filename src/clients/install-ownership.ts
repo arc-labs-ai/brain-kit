@@ -30,6 +30,7 @@ export const NATIVE_STAGE = {
   MARKETPLACE: "Claude marketplace registration",
   INSTALL: "Claude plugin installation",
   REFRESH: "Claude plugin refresh",
+  PARTIAL_REFRESH: "Claude partial plugin refresh",
   OPTIONS: "Claude workspace options",
 } as const;
 
@@ -42,6 +43,14 @@ export type NativeIntent = {
   marketplace: string | null;
   refreshOwner?: string;
 };
+
+export function isPluginMutation(stage: NativeIntent["stage"]): boolean {
+  return (
+    stage === NATIVE_STAGE.INSTALL ||
+    stage === NATIVE_STAGE.REFRESH ||
+    stage === NATIVE_STAGE.PARTIAL_REFRESH
+  );
+}
 
 export class InstallRecoveryError extends Error {
   constructor(stage: NativeIntent["stage"], detail: string) {
@@ -281,20 +290,43 @@ export class InstallOwnership {
     partial: PartialInstallation | undefined,
     observe: ObserveNative,
   ): void {
-    if (previous?.stage === NATIVE_STAGE.REFRESH && this.get(installation.client)) {
-      const recovered = this.recover(installation.client, installation.location, observe);
-      if (!recovered.completed || recovered.installation?.server !== native.before) {
+    if (previous?.stage === NATIVE_STAGE.REFRESH) {
+      const recovered = this.recover(
+        installation.client,
+        installation.location,
+        observe,
+        partial !== undefined,
+      );
+      const verified = partial
+        ? recovered.partial?.server === native.before
+        : recovered.completed && recovered.installation?.server === native.before;
+      if (!verified) {
         throw new InstallRecoveryError(
           previous.stage,
           "Could not recover the active credential before saving workspace options.",
         );
       }
     }
+    const marketplace = native.marketplace ?? partial?.marketplace ?? null;
+    const partialRefresh =
+      native.stage === NATIVE_STAGE.REFRESH && partial && partial.server !== null;
+    if (partialRefresh && (native.before !== partial.server || native.after === null)) {
+      throw new InstallRecoveryError(
+        native.stage,
+        "Could not prove the partial installation before refresh.",
+      );
+    }
     try {
-      this.#begin(installation, {
-        ...native,
-        marketplace: native.marketplace ?? partial?.marketplace ?? null,
-      });
+      if (partialRefresh) {
+        this.#begin(installation, {
+          stage: NATIVE_STAGE.PARTIAL_REFRESH,
+          before: native.before,
+          after: native.after,
+          marketplace,
+        });
+      } else {
+        this.#begin(installation, { ...native, marketplace });
+      }
     } catch {
       throw new InstallRecoveryError(
         native.stage,
@@ -327,6 +359,8 @@ export class InstallOwnership {
       pending.installation.client !== client ||
       !record(pending.native) ||
       !stages.includes(pending.native.stage as NativeIntent["stage"]) ||
+      (pending.native.stage === NATIVE_STAGE.PARTIAL_REFRESH &&
+        (!fingerprint(pending.native.before) || !fingerprint(pending.native.after))) ||
       (pending.native.refreshOwner !== undefined &&
         (pending.native.stage !== NATIVE_STAGE.REFRESH ||
           !fingerprint(pending.native.refreshOwner))) ||
@@ -357,6 +391,9 @@ export class InstallOwnership {
     }
     const current = this.get(client);
     const priorUnproved = "Could not prove prior ownership. Preserved the installation.";
+    if (native.stage === NATIVE_STAGE.PARTIAL_REFRESH && current !== undefined) {
+      throw mismatch(priorUnproved);
+    }
     if (
       native.stage === NATIVE_STAGE.REFRESH &&
       native.refreshOwner !== undefined &&
@@ -379,8 +416,7 @@ export class InstallOwnership {
     ) {
       throw mismatch(priorUnproved);
     }
-    const pluginMutation =
-      native.stage === NATIVE_STAGE.INSTALL || native.stage === NATIVE_STAGE.REFRESH;
+    const pluginMutation = isPluginMutation(native.stage);
     const matchesPlan =
       native.after !== null &&
       (pluginMutation ? stable === native.after : server === native.after);

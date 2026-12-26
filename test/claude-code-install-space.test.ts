@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -40,6 +41,10 @@ const MANIFEST = JSON.parse(
   readFileSync(join(CHECKOUT, "clients/claude-code/.claude-plugin/plugin.json"), "utf8"),
 );
 const LOCAL_PLUGIN = join(CHECKOUT, "clients", "claude-code");
+const INTERRUPT = "FIXTURE_INTERRUPT_CLAUDE_MUTATION";
+const FORCE_TERMINATE = "SIGKILL";
+const PLUGIN_INSTALL = "plugin install";
+const PLUGIN_UPDATE = "plugin update";
 const SUBJECT_OPTION = "subject";
 const SUBJECT_HEADER = "X-Brain-Subject";
 const OPTIONS = {
@@ -114,8 +119,11 @@ const readListing = () => JSON.parse(fs.readFileSync(listingPath, "utf8"));
 const publishPlugin = () => {
   const listing = readListing();
   const entry = ${JSON.stringify(userPlugin({ installPath: cache, readFromFolder: LOCAL_PLUGIN }))};
+  if (command === ${JSON.stringify(PLUGIN_UPDATE)}) entry.lastUpdated = "2026-12-26T00:00:00Z";
   const records = listing.records.filter((record) => record.id !== id || record.scope !== "user");
   fs.writeFileSync(listingPath, JSON.stringify({ ...listing, records: [...records, entry] }));
+  if (process.env[${JSON.stringify(INTERRUPT)}] === command)
+    process.kill(process.ppid, ${JSON.stringify(FORCE_TERMINATE)});
 };
 const readOptions = () => fs.existsSync(optionPath) ? JSON.parse(fs.readFileSync(optionPath, "utf8")) : {};
 const args = process.argv.slice(2);
@@ -157,7 +165,7 @@ if (args[0] === "--version") {
   fs.writeFileSync(registry, JSON.stringify([...JSON.parse(fs.readFileSync(registry, "utf8")), { name: marketplace, path: args[3], installLocation: args[3] }]));
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace update") {
   log({ refreshed: args[3] });
-} else if (command === "plugin update" && args[2] === id) {
+} else if (command === ${JSON.stringify(PLUGIN_UPDATE)} && args[2] === id) {
   const update = process.env.FIXTURE_CLAUDE_UPDATE || "up_to_date";
   if (update === "fails") {
     console.error("update refused");
@@ -175,7 +183,7 @@ if (args[0] === "--version") {
   const listing = readListing();
   console.log(JSON.stringify(listing.records));
   process.exitCode = listing.code;
-} else if (command === "plugin install" && args[2] === id) {
+} else if (command === ${JSON.stringify(PLUGIN_INSTALL)} && args[2] === id) {
   if (process.env.FIXTURE_CLAUDE_INSTALL === "fails") {
     console.error("native install refused", ${JSON.stringify(KEY)});
     process.exitCode = failure;
@@ -613,6 +621,58 @@ if (args[0] === "--version") {
       Readable.from([KEY]),
     );
   }
+
+  it("connect completes after two interrupted installs", async () => {
+    const preload = join(home, "approved-workspace.mjs");
+    writeFileSync(
+      preload,
+      `globalThis.fetch = async (input) => {
+          const url = new URL(input);
+          if (url.origin === ${JSON.stringify(BACKEND)}) {
+            if (url.pathname === "/v1/connect/config")
+              return Response.json(${JSON.stringify({ backend_url: BACKEND, mcp_url: MCP })});
+            if (url.pathname === "/v1/whoami")
+              return Response.json(${JSON.stringify({ namespace: "fixture", space: SPACE, space_id: SPACE_ID })});
+          }
+          throw new Error("Unexpected fixture request");
+        };`,
+    );
+    const optionPath = join(home, "options.json");
+    const pending = join(
+      home,
+      ".brain",
+      `pending-${NATIVE_CLIENT_ID.CLAUDE_CODE}-install.json`,
+    );
+    for (const stage of [PLUGIN_INSTALL, PLUGIN_UPDATE]) {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          preload,
+          join(CHECKOUT, "dist/bin.js"),
+          "connect",
+          "--local",
+          "--client",
+          NATIVE_CLIENT_ID.CLAUDE_CODE,
+          "--key-stdin",
+        ],
+        {
+          env: { ...process.env, [INTERRUPT]: stage },
+          input: `${KEY}\n`,
+          encoding: "utf8",
+          timeout: 12_000,
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.signal, result.stderr).toBe(FORCE_TERMINATE);
+      expect(existsSync(optionPath)).toBe(false);
+      expect(existsSync(pending)).toBe(true);
+    }
+    mockApprovedWorkspace();
+    expect(await connectClaude()).toBe(EXIT_CODE.SUCCESS);
+    expect(JSON.parse(readFileSync(optionPath, "utf8"))).toEqual(OPTIONS);
+    expect(existsSync(pending)).toBe(false);
+  }, 40_000);
 
   it("configures the MCP subject through connect, reconnect and disconnect", async () => {
     mockApprovedWorkspace();

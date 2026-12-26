@@ -2,6 +2,9 @@ import { type AST, parseTOML } from "toml-eslint-parser";
 import { BRAIN_TOOLS, type BrainTool } from "./brain-tools.js";
 import type { ServerSpec } from "./targets.js";
 
+export const DEFAULT_BRAIN_SUBJECT = "user";
+export const BRAIN_SUBJECT_HEADER = "X-Brain-Subject";
+
 type Path = (string | number)[];
 type Table = AST.TOMLTable;
 type Assignment = AST.TOMLKeyValue;
@@ -266,6 +269,7 @@ function editDocument(source: string, spec: ServerSpec): string {
     ]);
     headers.header("Authorization", `Bearer ${spec.apiKey}`);
     headers.header("X-Brain-Space", spec.space);
+    headers.header(BRAIN_SUBJECT_HEADER, DEFAULT_BRAIN_SUBJECT);
     headers.flush();
     const inherited = new TableEdits(edits, mapTables.get("env_http_headers"), [
       ...path,
@@ -273,6 +277,7 @@ function editDocument(source: string, spec: ServerSpec): string {
     ]);
     inherited.header("Authorization");
     inherited.header("X-Brain-Space");
+    inherited.header(BRAIN_SUBJECT_HEADER);
   } else {
     brain.set("command", basicString(spec.command));
     brain.set("args", stringArray(spec.args));

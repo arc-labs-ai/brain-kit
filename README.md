@@ -357,7 +357,8 @@ The Claude Code plugin uses HTTP for its MCP tools. Its session hooks
 
 ### Configuration
 
-Connect sets the four required options from the verified connection.
+Connect sets five options from the verified connection and confirms that Claude
+Code saved each one.
 
 | plugin option | meaning |
 |---|---|
@@ -365,7 +366,7 @@ Connect sets the four required options from the verified connection.
 | `mcp_url` | HTTP MCP endpoint for agent tools, e.g. `http://127.0.0.1:8765/mcp` for the local stack |
 | `brain_url` | Gateway URL for the session hooks, e.g. `http://127.0.0.1:8080` for the local stack |
 | `brain_space` | Approved space sent as `X-Brain-Space` by the MCP tools and the hooks |
-| `subject` | Optional hook subject sent as `X-Brain-Subject`. A blank value uses a hash of your git `user.email` or, when unavailable, your OS user. For MCP writes, pass a stable `subject` to `remember` |
+| `subject` | Defaults to `user` on connect. The plugin sends it as `X-Brain-Subject` on every MCP request |
 
 ### Which space
 
@@ -465,7 +466,7 @@ brain-kit/
 
 | Client | MCP server | Skills | `disconnect` undoes it with |
 |---|---|---|---|
-| Claude Code | the **plugin** configures HTTP MCP via `mcp_url`, the hook gateway via `brain_url`, and the shared credential and space via `api_key` and `brain_space` | bundled with the plugin | `claude plugin uninstall brain@arc-labs`, then the `arc-labs` marketplace once nothing else is installed from it |
+| Claude Code | the **plugin** configures HTTP MCP via `mcp_url`, the hook gateway via `brain_url`, and the workspace connection via `api_key`, `brain_space`, and `subject` | bundled with the plugin | `claude plugin uninstall brain@arc-labs`, then the `arc-labs` marketplace once nothing else is installed from it |
 | Codex CLI | `$CODEX_HOME/config.toml` or `~/.codex/config.toml` | `~/.agents/skills` | `codex mcp remove brain` |
 | Cursor | `~/.cursor/mcp.json` | `~/.agents/skills` | the matching recorded `brain` entry |
 | VS Code | `…/Code/User/mcp.json`, under `servers` | `~/.copilot/skills` | the matching recorded `brain` entry |

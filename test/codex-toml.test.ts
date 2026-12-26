@@ -4,6 +4,7 @@ import { BRAIN_TOOLS } from "../src/clients/brain-tools.js";
 import { SINGLE_RECORD_TOOLS, editCodexToml } from "../src/clients/codex-toml.js";
 import type { RemoteSpec, StdioSpec } from "../src/clients/targets.js";
 
+const subjectHeader = { "X-Brain-Subject": "user" };
 const dummyKey = "dummy-secret";
 const http: RemoteSpec = {
   transport: "http",
@@ -74,10 +75,12 @@ describe("editCodexToml", () => {
         '"Authorization"  = "old" # canonical',
         'authorization = "old" # alias',
         '"x-brain-space" = "old"',
+        '"x-brain-subject" = "old"',
         '"X-Other"  = "keep" # other static',
         "[mcp_servers.brain.env_http_headers] # inherited",
         '"AUTHORIZATION" = "OLD_TOKEN" # old auth',
         '"X-bRaIn-SpAcE" = "OLD_SPACE"',
+        '"x-brain-subject" = "OLD_SUBJECT"',
         '"X-Other" = "ENV_OTHER" # other inherited',
         "",
       ].join("\n") +
@@ -90,6 +93,7 @@ describe("editCodexToml", () => {
       http_headers: {
         Authorization: `Bearer ${dummyKey}`,
         "X-Brain-Space": "approved",
+        ...subjectHeader,
         "X-Other": "keep",
       },
       env_http_headers: { "X-Other": "ENV_OTHER" },
@@ -177,7 +181,7 @@ describe("editCodexToml", () => {
     );
     expect(entry(result)).toEqual({
       url: http.url,
-      http_headers: { Authorization: `Bearer ${dummyKey}` },
+      http_headers: { ...subjectHeader, Authorization: `Bearer ${dummyKey}` },
       env_http_headers: {},
     });
   });
@@ -224,7 +228,11 @@ describe("editCodexToml", () => {
     expect(entry(result, "other")).toEqual({ command: "keep" });
     expect(entry(result)).toEqual({
       url: http.url,
-      http_headers: { Authorization: `Bearer ${dummyKey}`, "X-Brain-Space": "approved" },
+      http_headers: {
+        ...subjectHeader,
+        Authorization: `Bearer ${dummyKey}`,
+        "X-Brain-Space": "approved",
+      },
     });
   });
 
@@ -247,11 +255,15 @@ describe("editCodexToml", () => {
     const source = "[mcp_servers.brain.http_headers] # no final newline";
     const result = edited(source, http);
     expect(result).toBe(
-      `${source}\nAuthorization = "Bearer dummy-secret"\nX-Brain-Space = "approved"\n[mcp_servers.brain]\nurl = "https://example.test/mcp"`,
+      `${source}\nAuthorization = "Bearer dummy-secret"\nX-Brain-Space = "approved"\nX-Brain-Subject = "user"\n[mcp_servers.brain]\nurl = "https://example.test/mcp"`,
     );
     expect(entry(result)).toEqual({
       url: http.url,
-      http_headers: { Authorization: `Bearer ${dummyKey}`, "X-Brain-Space": "approved" },
+      http_headers: {
+        ...subjectHeader,
+        Authorization: `Bearer ${dummyKey}`,
+        "X-Brain-Space": "approved",
+      },
     });
   });
 

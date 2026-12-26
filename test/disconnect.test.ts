@@ -817,6 +817,41 @@ else if (args[0] === "--init-only") {
     },
   );
 
+  it.each([false, true])(
+    "disconnect after two interrupted installs, substituted=%s",
+    async (substituted) => {
+      const client = NATIVE_CLIENT_ID.CLAUDE_CODE;
+      const { registration, listing, options } = claudeFixture();
+      const pending = join(home, ".brain", `pending-${client}-install.json`);
+      for (const stage of ["plugin", "refresh"] as const) {
+        const result = fixtureConnect(client, stage, undefined, null);
+        expect(result.signal, result.stderr).toBe(forceTerminate);
+        expect(existsSync(options)).toBe(false);
+        expect(JSON.parse(readFileSync(ownership, "utf8"))).toEqual([]);
+      }
+      if (substituted) {
+        writeFileSync(options, JSON.stringify({ api_key: newGrant }));
+        const paths = [registration, listing, options, pending, ownership];
+        const before = paths.map((path) => readFileSync(path, "utf8"));
+        expect(await remove("--client", client)).toBe(EXIT_CODE.FAILURE);
+        expect(process.stderr.write).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "The native entry changed. Preserved the installation.",
+          ),
+        );
+        expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(before);
+      } else {
+        expect(await remove("--client", client)).toBe(EXIT_CODE.SUCCESS);
+        expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual([]);
+        expect(JSON.parse(readFileSync(registration, "utf8"))).toEqual([]);
+        expect(existsSync(options)).toBe(false);
+        expect(existsSync(pending)).toBe(false);
+      }
+      expect(revocations()).toBe(0);
+    },
+    ownershipChildTimeout,
+  );
+
   it("installation recovery after Claude saves the workspace options", async () => {
     const { registration, listing, options } = claudeFixture();
     const { pending } = interruptConnect("claude-code", "options");

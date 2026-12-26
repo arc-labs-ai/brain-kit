@@ -9,11 +9,16 @@ import { fileURLToPath } from "node:url";
 import { parse } from "jsonc-parser";
 import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import { codexConfigPath, probeCodex, writeCodexConfig } from "./codex-config.js";
-import { editCodexToml } from "./codex-toml.js";
+import {
+  BRAIN_SUBJECT_HEADER,
+  DEFAULT_BRAIN_SUBJECT,
+  editCodexToml,
+} from "./codex-toml.js";
 import {
   NATIVE_STAGE,
   type NativeIntent,
   identity,
+  isPluginMutation,
   optionalText,
 } from "./install-ownership.js";
 import {
@@ -262,10 +267,7 @@ export function observeInstall(target: ClientTarget, intent: NativeIntent) {
     server: snapshot.fingerprint,
     marketplace,
     refreshOwner: snapshot.refreshOwner,
-    stable:
-      intent.stage === NATIVE_STAGE.INSTALL || intent.stage === NATIVE_STAGE.REFRESH
-        ? snapshot.stable
-        : undefined,
+    stable: isPluginMutation(intent.stage) ? snapshot.stable : undefined,
   };
 }
 
@@ -591,7 +593,7 @@ function validClaudeWorkspace(manifest: Readonly<Record<string, unknown>>): bool
     server.url === "${user_config.mcp_url}" &&
     server.headers.Authorization === "Bearer ${user_config.api_key}" &&
     server.headers["X-Brain-Space"] === "${user_config.brain_space}" &&
-    server.headers["X-Brain-Subject"] === "${user_config.subject}"
+    server.headers[BRAIN_SUBJECT_HEADER] === "${user_config.subject}"
   );
 }
 
@@ -832,7 +834,6 @@ const claudeOptionNames = [
   "mcp_url",
   "subject",
 ] as const;
-const DEFAULT_CLAUDE_SUBJECT = "user";
 
 function claudeOptions(
   spec: Extract<ServerSpec, { transport: "http" }>,
@@ -842,7 +843,7 @@ function claudeOptions(
     brain_url: spec.backendUrl,
     brain_space: spec.space ?? "",
     mcp_url: spec.url,
-    subject: DEFAULT_CLAUDE_SUBJECT,
+    subject: DEFAULT_BRAIN_SUBJECT,
   };
 }
 
