@@ -518,32 +518,27 @@ function storePluginConfig(
   id: string,
   spec: Extract<ServerSpec, { transport: "http" }>,
 ): { status: "configured" | "failed"; detail: string } {
-  const values = JSON.stringify({
-    api_key: spec.apiKey,
-    brain_url: spec.backendUrl,
-    mcp_url: spec.url,
-    brain_space: spec.space,
-  });
+  const values = claudeOptions(spec);
   const saved = run(bin, ["plugin", "configure", id, "--values-stdin", "--json"], {
-    input: `${values}\n`,
+    input: `${JSON.stringify(values)}\n`,
   });
   const receipt = jsonFrom(saved);
   const names = isRecord(receipt) && Array.isArray(receipt.saved) ? receipt.saved : [];
-  const confirmed = ["api_key", "brain_url", "mcp_url", "brain_space"].every((name) =>
-    names.includes(name),
-  );
+  const missing = claudeOptionNames.filter((name) => !names.includes(name));
   const storageRefused = [saved.stderr, saved.stdout].some((output) =>
     output.includes(
       `Failed to save sensitive plugin options for ${id} to secure storage`,
     ),
   );
-  return saved.code === 0 && confirmed
+  return saved.code === 0 && missing.length === 0
     ? { status: "configured", detail: "workspace options saved" }
     : {
         status: "failed",
         detail: storageRefused
           ? "could not save Brain plugin options; Claude Code’s secure storage refused the API key. Check access to your credential store and run connect again"
-          : "could not save Brain plugin options; check the installed Claude Code version and run connect again",
+          : saved.code === 0
+            ? `could not save Brain plugin options: missing confirmation for ${missing.join(", ")}`
+            : "could not save Brain plugin options; check the installed Claude Code version and run connect again",
       };
 }
 
@@ -580,7 +575,7 @@ function validClaudeWorkspace(manifest: Readonly<Record<string, unknown>>): bool
     )
   )
     return false;
-  for (const name of claudeOptionNames.slice(0, -1)) {
+  for (const name of claudeOptionNames) {
     const option = userConfig[name];
     if (
       !isRecord(option) ||
@@ -595,7 +590,8 @@ function validClaudeWorkspace(manifest: Readonly<Record<string, unknown>>): bool
     server.type === "http" &&
     server.url === "${user_config.mcp_url}" &&
     server.headers.Authorization === "Bearer ${user_config.api_key}" &&
-    server.headers["X-Brain-Space"] === "${user_config.brain_space}"
+    server.headers["X-Brain-Space"] === "${user_config.brain_space}" &&
+    server.headers["X-Brain-Subject"] === "${user_config.subject}"
   );
 }
 
@@ -836,6 +832,20 @@ const claudeOptionNames = [
   "mcp_url",
   "subject",
 ] as const;
+const DEFAULT_CLAUDE_SUBJECT = "user";
+
+function claudeOptions(
+  spec: Extract<ServerSpec, { transport: "http" }>,
+): Record<(typeof claudeOptionNames)[number], string> {
+  return {
+    api_key: spec.apiKey,
+    brain_url: spec.backendUrl,
+    brain_space: spec.space ?? "",
+    mcp_url: spec.url,
+    subject: DEFAULT_CLAUDE_SUBJECT,
+  };
+}
+
 const emptyClaudeOptions = identity(claudeOptionNames.map(() => ""));
 const claudeMarketplaceManifest = [".claude-plugin", "marketplace.json"] as const;
 const claudePluginSourcePath = "./clients/claude-code";
@@ -1044,13 +1054,7 @@ export function claudePluginSnapshot(
       }
     }
     if (intended?.space) {
-      proof.planned = fingerprint({
-        api_key: intended.apiKey,
-        brain_url: intended.backendUrl,
-        brain_space: intended.space,
-        mcp_url: intended.url,
-        subject: options.subject,
-      });
+      proof.planned = fingerprint(claudeOptions(intended));
     }
     const { mcp_url: mcpUrl, brain_url: backendUrl, brain_space: space } = options;
     if (!mcpUrl || !backendUrl || !space || !key) {

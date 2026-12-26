@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -39,7 +40,15 @@ const MANIFEST = JSON.parse(
   readFileSync(join(CHECKOUT, "clients/claude-code/.claude-plugin/plugin.json"), "utf8"),
 );
 const LOCAL_PLUGIN = join(CHECKOUT, "clients", "claude-code");
-const OPTIONS = { api_key: KEY, brain_url: BACKEND, mcp_url: MCP, brain_space: SPACE };
+const SUBJECT_OPTION = "subject";
+const SUBJECT_HEADER = "X-Brain-Subject";
+const OPTIONS = {
+  api_key: KEY,
+  brain_url: BACKEND,
+  mcp_url: MCP,
+  brain_space: SPACE,
+  [SUBJECT_OPTION]: "user",
+};
 
 const http = {
   transport: "http",
@@ -173,6 +182,12 @@ if (args[0] === "--version") {
   } else if (process.env.FIXTURE_CLAUDE_INSTALL !== "missing-entry") {
     publishPlugin();
   }
+} else if (command === "plugin uninstall" && args[2] === id) {
+  const listing = readListing();
+  const records = listing.records.filter((record) => record.id !== id || record.scope !== "user");
+  fs.writeFileSync(listingPath, JSON.stringify({ ...listing, records }));
+  fs.rmSync(optionPath, { force: true });
+  console.log(JSON.stringify({ outcome: "ok" }));
 } else if (command === "plugin configure" && args[2] === id && args[3] === "--values-stdin") {
   const values = JSON.parse(fs.readFileSync(0, "utf8"));
   log({ values });
@@ -188,7 +203,7 @@ if (args[0] === "--version") {
   } else if (args.includes("--json")) {
     const saved = process.env.FIXTURE_CLAUDE_CONFIGURE === "incomplete"
       ? ["brain_space"]
-      : Object.keys(values);
+      : Object.keys(values).filter((name) => process.env.FIXTURE_CLAUDE_CONFIGURE !== "missing-subject" || name !== ${JSON.stringify(SUBJECT_OPTION)});
     fs.writeFileSync(optionPath, JSON.stringify(Object.fromEntries(saved.map((name) => [name, values[name]]))));
     console.log(JSON.stringify({ saved }));
   }
@@ -269,7 +284,7 @@ if (args[0] === "--version") {
     ["brain_url", "http://127.0.0.1:8081"],
     ["brain_space", "changed-space"],
     ["mcp_url", "http://127.0.0.1:8765/changed"],
-    ["subject", "changed-subject"],
+    [SUBJECT_OPTION, "changed-subject"],
   ])("fingerprints an independent change to %s", (option, value) => {
     listing([userPlugin()]);
     const path = join(home, "options.json");
@@ -528,6 +543,7 @@ if (args[0] === "--version") {
       headers: {
         Authorization: "Bearer ${user_config.api_key}",
         "X-Brain-Space": "${user_config.brain_space}",
+        [SUBJECT_HEADER]: "${user_config.subject}",
       },
     });
     expect(
@@ -570,40 +586,70 @@ if (args[0] === "--version") {
     );
   });
 
-  it.each(["secure-storage", "incomplete"])(
+  function mockApprovedWorkspace(): void {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: URL | string) => {
+        const path = new URL(input).pathname;
+        if (path === "/v1/connect/config") {
+          return Response.json({ backend_url: BACKEND, mcp_url: MCP });
+        }
+        if (path === "/v1/whoami") {
+          return Response.json({
+            namespace: "fixture",
+            space: SPACE,
+            space_id: SPACE_ID,
+          });
+        }
+        throw new Error(`Unexpected fixture request: ${path}`);
+      }),
+    );
+  }
+
+  function connectClaude() {
+    return main(
+      ["connect", "--local", "--client", NATIVE_CLIENT_ID.CLAUDE_CODE, "--key-stdin"],
+      MANIFEST.version,
+      Readable.from([KEY]),
+    );
+  }
+
+  it("configures the MCP subject through connect, reconnect and disconnect", async () => {
+    mockApprovedWorkspace();
+    const optionPath = join(home, "options.json");
+    for (const _phase of ["connect", "reconnect"]) {
+      expect(await connectClaude()).toBe(EXIT_CODE.SUCCESS);
+      const options = JSON.parse(readFileSync(optionPath, "utf8"));
+      const plugin = JSON.parse(readFileSync(join(home, "listing.json"), "utf8"))
+        .records[0];
+      const binding = plugin.mcpServers.brain.headers[SUBJECT_HEADER];
+      expect(binding).toBe("${user_config.subject}");
+      expect(options[SUBJECT_OPTION]).toBe(OPTIONS[SUBJECT_OPTION]);
+    }
+    expect(
+      await main(
+        ["disconnect", "--client", NATIVE_CLIENT_ID.CLAUDE_CODE],
+        MANIFEST.version,
+      ),
+    ).toBe(EXIT_CODE.SUCCESS);
+    expect(existsSync(optionPath)).toBe(false);
+    expect(claudePluginSnapshot("claude")).toEqual({ kind: "absent" });
+  });
+
+  it.each(["secure-storage", "incomplete", "missing-subject"])(
     "exits non-zero through the CLI when plugin option saving is %s",
     async (mode) => {
       vi.stubEnv("FIXTURE_CLAUDE_CONFIGURE", mode);
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: URL | string) => {
-          const path = new URL(input).pathname;
-          if (path === "/v1/connect/config") {
-            return Response.json({ backend_url: BACKEND, mcp_url: MCP });
-          }
-          if (path === "/v1/whoami") {
-            return Response.json({
-              namespace: "fixture",
-              space: SPACE,
-              space_id: SPACE_ID,
-            });
-          }
-          throw new Error(`Unexpected fixture request: ${path}`);
-        }),
-      );
+      mockApprovedWorkspace();
       const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 
-      expect(
-        await main(
-          ["connect", "--local", "--client", NATIVE_CLIENT_ID.CLAUDE_CODE, "--key-stdin"],
-          "0.2.0",
-          Readable.from([KEY]),
-        ),
-      ).toBe(EXIT_CODE.FAILURE);
+      expect(await connectClaude()).toBe(EXIT_CODE.FAILURE);
 
       const output = stderr.mock.calls.map(([line]) => String(line)).join("");
       expect(output).toMatch(/Claude Code.*could not save Brain plugin options/);
       if (mode === "secure-storage") expect(output).toContain("secure storage refused");
+      if (mode === "missing-subject")
+        expect(output).toContain("missing confirmation for subject");
       expect(output).not.toContain(KEY);
     },
   );

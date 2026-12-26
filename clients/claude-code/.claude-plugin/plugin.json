@@ -22,7 +22,8 @@
       "url": "${user_config.mcp_url}",
       "headers": {
         "Authorization": "Bearer ${user_config.api_key}",
-        "X-Brain-Space": "${user_config.brain_space}"
+        "X-Brain-Space": "${user_config.brain_space}",
+        "X-Brain-Subject": "${user_config.subject}"
       }
     }
   },
@@ -43,7 +44,7 @@
     "subject": {
       "type": "string",
       "title": "Your user id",
-      "description": "The id Brain files your memories under, the same on every machine. Leave empty to use a hash of your git user.email (the email itself is never sent).",
+      "description": "Subject for Brain MCP and session memory hooks. Brain connect sets it.",
       "default": ""
     },
     "brain_space": {
