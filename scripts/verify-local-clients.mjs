@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import {
   http,
@@ -23,11 +25,17 @@ const scratchRoot = resolve(kit, "../.work/scratchpad");
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const space = "live-probe";
 let failed = false;
+let interrupted = false;
 
 async function step(label, action) {
+  if (interrupted) throw new CheckFailure("harness interrupted");
+  return runCheck(label, action);
+}
+
+async function runCheck(label, action, successLabel = () => label) {
   try {
     const result = await action();
-    console.log(`PASS ${label}`);
+    console.log(`PASS ${successLabel(result)}`);
     return result;
   } catch (error) {
     failed = true;
@@ -39,12 +47,53 @@ async function step(label, action) {
 
 class CheckFailure extends Error {}
 
-async function cleanup(label, action) {
+async function cleanup(label, action, successLabel) {
   try {
-    await step(label, action);
+    await runCheck(label, action, successLabel);
   } catch {
     // Every failed cleanup is recorded and makes the run exit nonzero.
   }
+}
+
+async function revokeCredential(label, path, bearer, providerKey, revokedLabel = label) {
+  await cleanup(
+    label,
+    async () => {
+      const { status, json } = await http(gateway, "DELETE", path, { bearer });
+      if (status === 204) return label;
+      if (status === 409 && json?.code === "api_key.revoked") return revokedLabel;
+      const code = safeProblemCode(json?.code, providerKey, bearer);
+      throw new CheckFailure(`HTTP ${status} ${code}`);
+    },
+    (result) => result,
+  );
+}
+
+function safeProblemCode(code, ...secrets) {
+  return typeof code === "string" &&
+    /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/.test(code) &&
+    !secrets.some((secret) => secret && code.includes(secret))
+    ? code
+    : "no problem code";
+}
+
+async function readProviderKey() {
+  const explicitKey = process.env.BRAIN_HARNESS_OPENAI_KEY?.trim();
+  if (explicitKey) return explicitKey;
+
+  let source;
+  try {
+    source = await readFile(resolve(kit, "../.env"), "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw new CheckFailure("could not read the work-tree .env");
+  }
+  const key = source && parseEnv(source).BRAIN_EMBED_OPENAI_KEY?.trim();
+  if (!key)
+    throw new CheckFailure(
+      "set BRAIN_HARNESS_OPENAI_KEY or BRAIN_EMBED_OPENAI_KEY in the work-tree .env for the memory probe",
+    );
+  return key;
 }
 
 async function gatewayRequest(method, path, expected, opts) {
@@ -254,6 +303,43 @@ function assertIdentity(received, approved) {
   assert.equal(received.space_id, approved.spaceId);
 }
 
+async function withScratchKeychain(env, verify) {
+  const realEnv = { ...process.env, HOME: userInfo().homedir };
+  const security = (profile, ...args) => nativeRun(profile, "/usr/bin/security", args);
+  const realSettings = () => [
+    security(realEnv, "default-keychain"),
+    security(realEnv, "list-keychains"),
+  ];
+  const before = await step("real keychain settings baseline", realSettings);
+  const directory = join(env.HOME, "Library/Keychains");
+  const keychain = join(directory, "login.keychain-db");
+  try {
+    await step("claude-code scratch keychain setup", async () => {
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      security(env, "create-keychain", "-p", "brain-scratch-fixture", keychain);
+      if (realSettings().some((value, index) => value !== before[index])) {
+        throw new CheckFailure("real default keychain or search list changed");
+      }
+    });
+    await verify();
+  } finally {
+    await cleanup("claude-code scratch keychain removal", async () => {
+      try {
+        await lstat(keychain);
+      } catch (error) {
+        if (error.code === "ENOENT") return;
+        throw error;
+      }
+      security(env, "delete-keychain", keychain);
+    });
+    await cleanup("real keychain settings preserved", () => {
+      if (realSettings().some((value, index) => value !== before[index])) {
+        throw new CheckFailure("real default keychain or search list changed");
+      }
+    });
+  }
+}
+
 async function verifyProfile(root, client, key, identity) {
   const home = join(root, client);
   await mkdir(home, { mode: 0o700 });
@@ -271,6 +357,16 @@ async function verifyProfile(root, client, key, identity) {
     DISABLE_AUTOUPDATER: "1",
     CI: "1",
   };
+  const verify = () => verifyInstallation(env, client, key, identity);
+  if (client === "claude-code" && process.platform === "darwin") {
+    await withScratchKeychain(env, verify);
+  } else {
+    await verify();
+  }
+}
+
+async function verifyInstallation(env, client, key, identity) {
+  const home = env.HOME;
   const connect = [
     "connect",
     "--backend",
@@ -356,11 +452,7 @@ async function verifyProfile(root, client, key, identity) {
 }
 
 async function run() {
-  const providerKey = await step("provider key preflight", () => {
-    const key = process.env.BRAIN_HARNESS_OPENAI_KEY?.trim();
-    if (!key) throw new CheckFailure("set BRAIN_HARNESS_OPENAI_KEY for the memory probe");
-    return key;
-  });
+  const providerKey = await step("provider key preflight", readProviderKey);
   const [, , flag, input, ...extra] = process.argv;
   assert.ok(flag === "--scratch" && input && extra.length === 0);
   const scratch = await realpath(input);
@@ -439,14 +531,7 @@ async function run() {
         body: { provider: "openai", base_url: null, model: null, api_key: providerKey },
       });
       if (result.status !== 200) {
-        const code = result.json?.code;
-        const safeCode =
-          typeof code === "string" &&
-          /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/.test(code) &&
-          !code.includes(providerKey) &&
-          !code.includes(setupKey.secret)
-            ? code
-            : "no problem code";
+        const safeCode = safeProblemCode(result.json?.code, providerKey, setupKey.secret);
         throw new CheckFailure(`HTTP ${result.status} ${safeCode}`);
       }
     });
@@ -475,12 +560,19 @@ async function run() {
   } finally {
     const bearer = session?.access;
     if (keyRoute)
-      await cleanup("revoke disposable credential", () =>
-        gatewayRequest("DELETE", keyRoute, 204, { bearer }),
+      await revokeCredential(
+        "revoke disposable credential",
+        keyRoute,
+        bearer,
+        providerKey,
       );
     if (setupKeyRoute)
-      await cleanup("revoke disposable setup credential", () =>
-        gatewayRequest("DELETE", setupKeyRoute, 204, { bearer }),
+      await revokeCredential(
+        "revoke disposable setup credential",
+        setupKeyRoute,
+        bearer,
+        providerKey,
+        "setup credential already revoked by onboarding",
       );
     if (spaceRoute)
       await cleanup("delete disposable space", () =>
@@ -513,10 +605,17 @@ async function run() {
   }
 }
 
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    if (!interrupted) console.error(`FAIL harness interrupted (${signal})`);
+    interrupted = true;
+  });
+}
+
 try {
   await run();
 } catch {
   if (!failed) console.error("FAIL harness setup");
   failed = true;
 }
-process.exitCode = failed ? 1 : 0;
+process.exitCode = failed || interrupted ? 1 : 0;
