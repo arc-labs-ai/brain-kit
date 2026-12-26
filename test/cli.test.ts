@@ -167,6 +167,18 @@ describe("the usage text", () => {
     }
   });
 
+  it("describes the issuer namespace assertion for a supplied key", () => {
+    expect(USAGE).toMatch(
+      /--namespace <name>\s+require a supplied key's namespace at its issuer\s+to match this name/,
+    );
+  });
+
+  it("limits default revocation to proven unshared handoff keys", () => {
+    expect(USAGE).toMatch(
+      /--keep-key\s+disconnect: preserve an otherwise revocable key\s+\(only proven unshared handoff keys are eligible\s+for revocation by default\)/,
+    );
+  });
+
   it("names every option the parser accepts", () => {
     for (const option of OPTIONS) {
       expect(USAGE, `${option} is missing from USAGE`).toContain(option);

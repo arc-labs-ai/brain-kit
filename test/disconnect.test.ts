@@ -1,10 +1,13 @@
 import { fork, spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +26,10 @@ import {
   readServer,
   uninstall,
 } from "../src/clients/index.js";
+import { INSTALL_OWNERSHIP_LOCK } from "../src/clients/install-ownership.js";
 import { installSkills, removeSkills } from "../src/clients/skills.js";
+import { NATIVE_CLIENT_ID } from "../src/clients/targets.js";
+import { EXIT_CODE } from "../src/exit-code.js";
 import { PACKAGE_VERSION } from "../src/version.js";
 
 const OURS_REMOTE = {
@@ -317,7 +323,7 @@ describe("managed disconnect through the CLI", () => {
   const guide = () => join(dirname(codex), "AGENTS.md");
 
   beforeEach(() => {
-    home = mkdtempSync(join(tmpdir(), "brain-managed-disconnect-"));
+    home = realpathSync(mkdtempSync(join(tmpdir(), "brain-managed-disconnect-")));
     cursor = join(home, ".cursor", "mcp.json");
     codex = join(home, ".codex", "config.toml");
     ownership = join(home, ".brain", "install-ownership.json");
@@ -368,14 +374,20 @@ else if (area === "mcp" && action === "remove" && name === "brain") {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("ownership lock recovers after SIGKILL and excludes racing retries", async () => {
-    expect(await connect("--client", "cursor")).toBe(0);
-    const configBefore = readFileSync(cursor, "utf8");
-    const recordBefore = readFileSync(ownership, "utf8");
-    const preload = join(home, "hold-revoke.mjs");
-    writeFileSync(
-      preload,
-      `globalThis.fetch = async (input, init) => {
+  const ownershipChildTimeout = 40_000;
+  const forceTerminate = "SIGKILL";
+
+  it(
+    "ownership lock recovers after forced termination and excludes racing retries",
+    async ({ onTestFinished }) => {
+      expect(await connect("--client", "cursor")).toBe(0);
+      const configBefore = readFileSync(cursor, "utf8");
+      const recordBefore = readFileSync(ownership, "utf8");
+      const revoking = "revoking";
+      const preload = join(home, "hold-revoke.mjs");
+      writeFileSync(
+        preload,
+        `globalThis.fetch = async (input, init) => {
         const url = new URL(input);
         if (url.origin !== ${JSON.stringify(backend)} ||
             url.pathname !== "/v1/connect/keys/self" || init?.method !== "DELETE") {
@@ -383,76 +395,102 @@ else if (area === "mcp" && action === "remove" && name === "brain") {
         }
         await new Promise((resolve) => {
           process.once("message", resolve);
-          process.send("revoking");
+          process.send(${JSON.stringify(revoking)});
         });
         return new Response(null, { status: 503 });
       };`,
-    );
-
-    const launch = (...args: string[]) => {
-      const child = fork(
-        resolve("dist/bin.js"),
-        ["disconnect", "--client", "cursor", ...args],
-        {
-          execArgv: ["--import", preload],
-          silent: true,
-          timeout: 4_000,
-          killSignal: "SIGKILL",
-        },
       );
-      let output = "";
-      child.stdout?.on("data", (chunk: Buffer) => {
-        output += chunk.toString();
-      });
-      child.stderr?.on("data", (chunk: Buffer) => {
-        output += chunk.toString();
-      });
-      const done = new Promise<{
-        code: number | null;
-        signal: NodeJS.Signals | null;
-        output: string;
-      }>((resolve, reject) => {
-        child.once("error", reject);
-        child.once("close", (code, signal) => resolve({ code, signal, output }));
-      });
-      const ready = Promise.race([
-        new Promise((resolve) => child.once("message", resolve)),
-        done,
+
+      const launch = (...args: string[]) => {
+        const child = fork(
+          resolve("dist/bin.js"),
+          ["disconnect", "--client", "cursor", ...args],
+          {
+            execArgv: ["--import", preload],
+            silent: true,
+            timeout: ownershipChildTimeout,
+            killSignal: forceTerminate,
+          },
+        );
+        let output = "";
+        child.stdout?.on("data", (chunk: Buffer) => {
+          output += chunk.toString();
+        });
+        child.stderr?.on("data", (chunk: Buffer) => {
+          output += chunk.toString();
+        });
+        const done = new Promise<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+          output: string;
+        }>((resolve, reject) => {
+          child.once("error", reject);
+          child.once("close", (code, signal) => resolve({ code, signal, output }));
+        });
+        onTestFinished(async () => {
+          if (
+            child.exitCode === null &&
+            child.signalCode === null &&
+            !child.kill(forceTerminate)
+          ) {
+            throw new Error("Could not terminate ownership fixture child");
+          }
+          await done;
+        });
+        const ready = Promise.race([
+          new Promise<typeof revoking>((resolve, reject) =>
+            child.once("message", (message) => {
+              if (message === revoking) resolve(message);
+              else reject(new Error("Unexpected ownership fixture message"));
+            }),
+          ),
+          done,
+        ]);
+        return { child, done, ready };
+      };
+
+      const holder = launch();
+      expect(await holder.ready).toBe(revoking);
+      const busy = await launch().ready;
+      expect(busy).toMatchObject({ code: 3 });
+      if (busy === revoking) throw new Error("Contender entered revocation");
+      expect(busy.output).toContain(
+        "Another Brain installation operation is in progress.",
+      );
+      expect(busy.output).toContain("then retry");
+      expect(holder.child.kill(forceTerminate)).toBe(true);
+      expect(await holder.done).toMatchObject({ code: null, signal: forceTerminate });
+
+      const first = launch();
+      const second = launch();
+      const loser = await Promise.race([
+        first.done.then((result) => ({ result, winner: second })),
+        second.done.then((result) => ({ result, winner: first })),
       ]);
-      return { child, done, ready };
-    };
+      expect(loser.result.code).toBe(3);
+      expect(loser.result.output).toContain(
+        "Another Brain installation operation is in progress.",
+      );
+      expect(await loser.winner.ready).toBe(revoking);
+      expect(readFileSync(cursor, "utf8")).toBe(configBefore);
+      expect(readFileSync(ownership, "utf8")).toBe(recordBefore);
 
-    const holder = launch();
-    expect(await holder.ready).toBe("revoking");
-    const busy = await launch().done;
-    expect(busy.code).toBe(3);
-    expect(busy.output).toContain("Another Brain installation operation is in progress.");
-    expect(busy.output).toContain("then retry");
-    expect(holder.child.kill("SIGKILL")).toBe(true);
-    expect(await holder.done).toMatchObject({ code: null, signal: "SIGKILL" });
-
-    const first = launch();
-    const second = launch();
-    const loser = await Promise.race([
-      first.done.then((result) => ({ result, winner: second })),
-      second.done.then((result) => ({ result, winner: first })),
-    ]);
-    expect(loser.result.code).toBe(3);
-    expect(loser.result.output).toContain(
-      "Another Brain installation operation is in progress.",
-    );
-    expect(await loser.winner.ready).toBe("revoking");
-    expect(readFileSync(cursor, "utf8")).toBe(configBefore);
-    expect(readFileSync(ownership, "utf8")).toBe(recordBefore);
-
-    loser.winner.child.send("release");
-    const refused = await loser.winner.done;
-    expect(refused.code).toBe(1);
-    expect(refused.output).toContain("Credential revocation failed");
-    expect(await launch("--keep-key").done).toMatchObject({ code: 0 });
-    expect(cursorServer()).toBeUndefined();
-    expect(JSON.parse(readFileSync(ownership, "utf8"))).toEqual([]);
-  }, 15_000);
+      loser.winner.child.send("release");
+      const refused = await loser.winner.done;
+      expect(refused.code).toBe(1);
+      expect(refused.output).toContain("Credential revocation failed");
+      expect(await launch("--keep-key").done).toMatchObject({ code: 0 });
+      expect(cursorServer()).toBeUndefined();
+      expect(JSON.parse(readFileSync(ownership, "utf8"))).toEqual([]);
+      const lockPath = join(dirname(ownership), INSTALL_OWNERSHIP_LOCK);
+      rmSync(lockPath);
+      mkdirSync(lockPath);
+      const ioFailure = await launch("--keep-key").done;
+      expect(ioFailure.code).toBe(1);
+      expect(ioFailure.output).toContain("Could not access installation ownership.");
+    },
+    2 * ownershipChildTimeout,
+  );
 
   it("preserves a shared key and skills until the last managed client is removed", async () => {
     mkdirSync(dirname(cursor), { recursive: true });
@@ -480,13 +518,37 @@ else if (area === "mcp" && action === "remove" && name === "brain") {
     expect(revocations()).toBe(1);
   });
 
-  function claudeFixture(preexisting = false, partial = false) {
+  const newGrant = "brain_new_disposable_fixture";
+  const newVersion = "9.8.7";
+  const manifestPath = ".claude-plugin/plugin.json";
+
+  function isolatedClaudeCli(packaged: boolean) {
+    const cli = join(home, "cli");
+    const marketplace = packaged ? join(home, "marketplace") : cli;
+    mkdirSync(cli);
+    if (packaged) mkdirSync(marketplace);
+    for (const path of ["dist", "package.json"])
+      cpSync(resolve(path), join(cli, path), { recursive: true });
+    for (const path of ["skills", "node_modules"]) {
+      symlinkSync(resolve(path), join(cli, path), "junction");
+    }
+    for (const path of [".claude-plugin", "clients"]) {
+      cpSync(resolve(path), join(marketplace, path), { recursive: true });
+    }
+    return { cli: join(cli, "dist/bin.js"), marketplace, packaged };
+  }
+
+  function claudeFixture(
+    preexisting = false,
+    partial = false,
+    isolated?: ReturnType<typeof isolatedClaudeCli>,
+  ) {
     const registration = join(home, "marketplaces.json");
     const listing = join(home, "plugins.json");
     const options = join(home, "plugin-options.json");
-    const checkout = process.cwd();
+    const checkout = isolated?.marketplace ?? process.cwd();
     const manifest = join(checkout, "clients", "claude-code");
-    const market = [{ name: "arc-labs", path: checkout }];
+    const market = [{ name: "arc-labs", path: checkout, installLocation: checkout }];
     writeFileSync(registration, JSON.stringify(preexisting ? market : []));
     const unrelated = { id: "unrelated@elsewhere", scope: "user" };
     const initialPlugins = partial ? [unrelated] : [];
@@ -501,11 +563,17 @@ const command = args.slice(0, 2).join(" ");
 const registry = ${JSON.stringify(registration)};
 const plugins = ${JSON.stringify(listing)};
 const options = ${JSON.stringify(options)};
-const root = ${JSON.stringify(manifest)};
+const sourceRoot = ${JSON.stringify(manifest)};
+const packaged = ${isolated?.packaged ?? false};
+const manifestPath = ${JSON.stringify(manifestPath)};
+const current = () => JSON.parse(fs.readFileSync(plugins, "utf8")).find(({ id }) => id === "brain@arc-labs");
+const installPath = (version) => process.env.CLAUDE_CONFIG_DIR + "/plugins/cache/arc-labs/brain/" + version;
 const readOptions = () => fs.existsSync(options) ? JSON.parse(fs.readFileSync(options, "utf8")) : {};
 if (args[0] === "--version") console.log("fixture Claude Code");
 else if (args[0] === "--init-only") {
   if (process.env.FIXTURE_CLAUDE_UNREADABLE) process.exit(1);
+  const active = current();
+  const root = active.readFromFolder ?? active.installPath;
   const env = { ...process.env, CLAUDE_PLUGIN_ROOT: root };
   for (const [name, value] of Object.entries(readOptions())) {
     env["CLAUDE_PLUGIN_OPTION_" + name.toUpperCase()] = value;
@@ -518,7 +586,10 @@ else if (args[0] === "--init-only") {
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace list") {
   console.log(fs.readFileSync(registry, "utf8"));
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace add") {
-  fs.writeFileSync(registry, JSON.stringify([{ name: "arc-labs", path: args[3] }]));
+  const registration = packaged
+    ? { repo: args[3], installLocation: ${JSON.stringify(checkout)} }
+    : { path: args[3], installLocation: args[3] };
+  fs.writeFileSync(registry, JSON.stringify([{ name: "arc-labs", ...registration }]));
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace remove") {
   fs.writeFileSync(registry, "[]");
   console.log(JSON.stringify({ outcome: "ok" }));
@@ -528,19 +599,36 @@ else if (args[0] === "--init-only") {
   console.log(fs.readFileSync(plugins, "utf8"));
 } else if (command === "plugin install") {
   const entries = JSON.parse(fs.readFileSync(plugins, "utf8"));
-  const manifest = JSON.parse(fs.readFileSync(root + "/.claude-plugin/plugin.json", "utf8"));
+  const manifest = JSON.parse(fs.readFileSync(sourceRoot + "/" + manifestPath, "utf8"));
+  const cache = installPath(manifest.version);
+  fs.cpSync(sourceRoot, cache, { recursive: true });
   entries.push({
     id: "brain@arc-labs", scope: "user", version: manifest.version, enabled: true,
-    installPath: root,
+    installPath: cache, ...(packaged ? {} : { readFromFolder: sourceRoot }),
     mcpServers: manifest.mcpServers
   });
   fs.writeFileSync(plugins, JSON.stringify(entries));
   if (process.env.FIXTURE_CRASH_AFTER_PLUGIN_INSTALL) process.kill(process.ppid, "SIGKILL");
 } else if (command === "plugin update") {
-  console.log(JSON.stringify({ updateOutcome: "up_to_date" }));
+  const entries = JSON.parse(fs.readFileSync(plugins, "utf8"));
+  const active = current();
+  const manifest = JSON.parse(fs.readFileSync(sourceRoot + "/" + manifestPath, "utf8"));
+  const updated = manifest.version !== active.version;
+  if (updated) fs.cpSync(sourceRoot, installPath(manifest.version), { recursive: true });
+  if (updated || process.env.FIXTURE_CRASH_AFTER_PLUGIN_REFRESH) {
+    const next = { ...active, version: manifest.version, installPath: installPath(manifest.version),
+      mcpServers: manifest.mcpServers, lastUpdated: new Date().toISOString() };
+    fs.writeFileSync(plugins, JSON.stringify(entries.map((entry) => entry.id === active.id ? next : entry)));
+  }
+  if (process.env.FIXTURE_CRASH_AFTER_PLUGIN_REFRESH) process.kill(process.ppid, "SIGKILL");
+  console.log(JSON.stringify({ updateOutcome: updated ? "updated" : "up_to_date" }));
 } else if (command === "plugin configure") {
   if (args.includes("--values-stdin")) {
     const values = JSON.parse(fs.readFileSync(0, "utf8"));
+    if (process.env.FIXTURE_CRASH_BEFORE_PLUGIN_OPTIONS) {
+      process.kill(process.ppid, "SIGKILL");
+      process.exit(1);
+    }
     if (${partial}) {
       console.error("Failed to save sensitive plugin options for brain@arc-labs to secure storage");
       process.exitCode = 1;
@@ -562,10 +650,17 @@ else if (args[0] === "--init-only") {
 `,
       { mode: 0o700 },
     );
-    return { registration, listing, options, initialPlugins, market };
+    return { registration, listing, options, initialPlugins, market, manifest };
   }
 
-  function interruptConnect(client: string, stage: "codex" | "plugin" | "options") {
+  type InterruptStage = "codex" | "plugin" | "refresh" | "before options" | "options";
+
+  function fixtureConnect(
+    client: string,
+    stage?: InterruptStage,
+    cli = resolve("dist/bin.js"),
+    grant: string | null = key,
+  ) {
     const preload = join(home, "interrupt-install.mjs");
     writeFileSync(
       preload,
@@ -578,6 +673,22 @@ else if (args[0] === "--init-only") {
           return Response.json({ backend_url: ${JSON.stringify(backend)}, mcp_url: ${JSON.stringify(mcp)} });
         if (url.origin === ${JSON.stringify(backend)} && url.pathname === "/v1/whoami")
           return Response.json({ namespace: "fixture", space: "personal", space_id: "018f23b9-5b80-7000-8000-000000000001" });
+        if (url.origin === ${JSON.stringify(backend)}) {
+          switch (url.pathname) {
+            case "/v1/connect/sessions":
+              return Response.json({ session_id: "fixture", session_secret: "fixture-secret",
+                user_code: "WXYZ-2345", approve_url: url.origin + "/approve",
+                expires_at: new Date(Date.now() + 60000).toISOString() },
+                { status: 201, headers: { Location: "/v1/connect/sessions/fixture" } });
+            case "/v1/connect/sessions/fixture/stream":
+              return new Response("event: approved\\n\\n", { headers: { "content-type": "text/event-stream" } });
+            case "/v1/connect/sessions/fixture/claim":
+              return Response.json({ id: "key-fixture", api_key: ${JSON.stringify(key)},
+                namespace: "fixture", space: "personal", backend_url: url.origin, mcp_url: ${JSON.stringify(mcp)} });
+            case "/v1/connect/sessions/fixture":
+              return Response.json({ status: "reported" });
+          }
+        }
         throw new Error("Unexpected fixture request");
       };
       const rename = fs.renameSync;
@@ -593,26 +704,37 @@ else if (args[0] === "--init-only") {
       [
         "--import",
         preload,
-        resolve("dist/bin.js"),
+        cli,
         "connect",
         "--local",
         "--no-browser",
         "--client",
         client,
-        "--key-stdin",
+        ...(grant === null ? [] : ["--key-stdin"]),
       ],
       {
         env: {
           ...process.env,
+          FIXTURE_CRASH_AFTER_PLUGIN_REFRESH: stage === "refresh" ? "1" : "",
           FIXTURE_CRASH_AFTER_PLUGIN_INSTALL: stage === "plugin" ? "1" : "",
+          FIXTURE_CRASH_BEFORE_PLUGIN_OPTIONS: stage === "before options" ? "1" : "",
           FIXTURE_CRASH_AFTER_PLUGIN_OPTIONS: stage === "options" ? "1" : "",
         },
-        input: `${key}\n`,
-        timeout: 8_000,
+        input: grant === null ? "" : `${grant}\n`,
+        encoding: "utf8",
+        timeout: 12_000,
         killSignal: "SIGTERM",
       },
     );
     expect(result.error).toBeUndefined();
+    for (const credential of [key, grant]) {
+      if (credential) expect(result.stdout + result.stderr).not.toContain(credential);
+    }
+    return result;
+  }
+
+  function interruptConnect(client: string, stage: InterruptStage) {
+    const result = fixtureConnect(client, stage);
     expect(result.status).toBeNull();
     expect(result.signal).toBe("SIGKILL");
     expect(JSON.parse(readFileSync(ownership, "utf8"))).toEqual([]);
@@ -692,6 +814,172 @@ else if (args[0] === "--init-only") {
     expect(JSON.parse(readFileSync(registration, "utf8"))).toEqual([]);
     expect(revocations()).toBe(0);
   });
+
+  it.each([
+    ["packaged install", "connect", "none"],
+    ["packaged install", "disconnect", "none"],
+    ["packaged install", "connect", "manifest"],
+    ["packaged install", "disconnect", "marketplace"],
+    ["metadata refresh", "connect", "none"],
+    ["metadata refresh", "disconnect", "none"],
+    ["metadata refresh", "connect", "scope"],
+    ["metadata refresh", "disconnect", "route"],
+    ["version refresh", "connect", "none"],
+    ["version refresh", "disconnect", "none"],
+    ["version refresh", "connect", "options"],
+    ["version refresh", "disconnect", "options"],
+  ] as const)(
+    "installation recovery of interrupted Claude %s via %s with %s substitution",
+    async (boundary, retry, substitution) => {
+      const packaged = boundary === "packaged install";
+      const versionChange = boundary === "version refresh";
+      const isolated = isolatedClaudeCli(packaged);
+      const {
+        listing,
+        registration,
+        options,
+        manifest: sourceRoot,
+      } = claudeFixture(false, false, isolated);
+      if (!packaged) {
+        const initial = fixtureConnect(
+          NATIVE_CLIENT_ID.CLAUDE_CODE,
+          undefined,
+          isolated.cli,
+          null,
+        );
+        expect(initial.status, initial.stderr).toBe(EXIT_CODE.SUCCESS);
+        expect(JSON.parse(readFileSync(ownership, "utf8"))[0].origin).toBe("handoff");
+      }
+
+      if (versionChange) {
+        const path = join(sourceRoot, manifestPath);
+        const manifest = JSON.parse(readFileSync(path, "utf8"));
+        writeFileSync(path, JSON.stringify({ ...manifest, version: newVersion }));
+      }
+      const pending = join(
+        home,
+        ".brain",
+        `pending-${NATIVE_CLIENT_ID.CLAUDE_CODE}-install.json`,
+      );
+      const interrupted = fixtureConnect(
+        NATIVE_CLIENT_ID.CLAUDE_CODE,
+        packaged ? "plugin" : "refresh",
+        isolated.cli,
+        newGrant,
+      );
+      expect(interrupted.signal, interrupted.stderr).toBe(forceTerminate);
+      const entries = JSON.parse(readFileSync(listing, "utf8"));
+      const [active] = entries;
+      if (versionChange) expect(active.version).toBe(newVersion);
+      if (packaged) expect(existsSync(options)).toBe(false);
+      else expect(JSON.parse(readFileSync(options, "utf8")).api_key).toBe(key);
+
+      const manifest = join(active.readFromFolder ?? active.installPath, manifestPath);
+      if (substitution === "manifest") {
+        const document = JSON.parse(readFileSync(manifest, "utf8"));
+        writeFileSync(manifest, JSON.stringify({ ...document, description: "foreign" }));
+      }
+      if (substitution === "marketplace") {
+        writeFileSync(
+          registration,
+          JSON.stringify([{ name: "arc-labs", repo: "foreign/brain" }]),
+        );
+      }
+      if (substitution === "scope" || substitution === "route") {
+        const change =
+          substitution === "scope"
+            ? { scope: "project" }
+            : { mcpServers: { brain: { ...active.mcpServers.brain, url: mcp } } };
+        writeFileSync(listing, JSON.stringify([{ ...active, ...change }]));
+      }
+      if (substitution === "options") {
+        const configured = JSON.parse(readFileSync(options, "utf8"));
+        writeFileSync(options, JSON.stringify({ ...configured, api_key: newGrant }));
+      }
+
+      const paths = [listing, registration, options, manifest, pending, ownership];
+      const evidence = () =>
+        paths.map((path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined));
+      const before = evidence();
+      const refused = substitution !== "none";
+      if (retry === "connect") {
+        const result = fixtureConnect(
+          NATIVE_CLIENT_ID.CLAUDE_CODE,
+          undefined,
+          isolated.cli,
+          newGrant,
+        );
+        expect(result.status, result.stderr).toBe(
+          refused ? EXIT_CODE.FAILURE : EXIT_CODE.SUCCESS,
+        );
+        if (refused)
+          expect(result.stderr).toContain("Installation recovery (Claude plugin");
+      } else {
+        expect(await remove("--client", NATIVE_CLIENT_ID.CLAUDE_CODE)).toBe(
+          refused ? EXIT_CODE.FAILURE : EXIT_CODE.SUCCESS,
+        );
+        if (refused)
+          expect(process.stderr.write).toHaveBeenCalledWith(
+            expect.stringContaining("Installation recovery (Claude plugin"),
+          );
+      }
+      if (refused) {
+        expect(evidence()).toEqual(before);
+      } else {
+        expect(existsSync(pending)).toBe(false);
+        if (retry === "connect") {
+          expect(JSON.parse(readFileSync(options, "utf8")).api_key).toBe(newGrant);
+          expect(JSON.parse(readFileSync(ownership, "utf8"))[0].origin).toBe("supplied");
+          expect(await remove("--client", NATIVE_CLIENT_ID.CLAUDE_CODE)).toBe(
+            EXIT_CODE.SUCCESS,
+          );
+        }
+        expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual([]);
+        expect(JSON.parse(readFileSync(registration, "utf8"))).toEqual([]);
+      }
+      expect(revocations()).toBe(!refused && !packaged && retry === "disconnect" ? 1 : 0);
+    },
+    ownershipChildTimeout,
+  );
+
+  it(
+    "installation recovery of interrupted Claude refresh keeps ownership across the options checkpoint",
+    async () => {
+      const { options } = claudeFixture();
+      expect(await connect("--client", "claude-code")).toBe(0);
+      const before = JSON.parse(readFileSync(ownership, "utf8"))[0];
+      const interrupted = fixtureConnect("claude-code", "refresh", undefined, newGrant);
+      expect(interrupted.signal, interrupted.stderr).toBe(forceTerminate);
+      const retry = fixtureConnect("claude-code", "before options", undefined, newGrant);
+      expect(retry.signal, retry.stderr).toBe(forceTerminate);
+
+      const recovered = JSON.parse(readFileSync(ownership, "utf8"))[0];
+      expect(recovered).toEqual({ ...before, server: recovered.server });
+      expect(recovered.server).not.toBe(before.server);
+      expect(JSON.parse(readFileSync(options, "utf8")).api_key).toBe(key);
+      expect(await remove("--client", "claude-code")).toBe(0);
+      expect(revocations()).toBe(1);
+    },
+    ownershipChildTimeout,
+  );
+
+  it(
+    "installation recovery refuses an unverifiable packaged Claude candidate before installation",
+    () => {
+      const isolated = isolatedClaudeCli(true);
+      const { listing, options } = claudeFixture(false, false, isolated);
+      writeFileSync(
+        join(isolated.marketplace, ".claude-plugin", "marketplace.json"),
+        "{}",
+      );
+      const result = fixtureConnect("claude-code", "plugin", isolated.cli);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Could not verify the planned Brain plugin");
+      expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual([]);
+      expect(existsSync(options)).toBe(false);
+    },
+    ownershipChildTimeout,
+  );
 
   it.each([
     ["preserves the pre-existing marketplace", true, false],

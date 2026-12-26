@@ -21,7 +21,13 @@ import {
 import { BRAIN_INSTRUCTIONS, instructionsFile } from "../clients/instructions.js";
 import { available } from "../clients/run.js";
 import { bundledSkillsDir } from "../clients/skills.js";
-import { agentSkillsDir, targetById } from "../clients/targets.js";
+import {
+  DOCTOR_CLIENT_IDS,
+  NATIVE_CLIENT_ID,
+  agentSkillsDir,
+  targetById,
+} from "../clients/targets.js";
+import { EXIT_CODE, type ExitCode } from "../exit-code.js";
 import { heading, item } from "../ui.js";
 import { type Rpc, probeWorkspace, record } from "./doctor-probe.js";
 
@@ -308,29 +314,32 @@ function verifySkills(path: string): void {
 }
 
 function verifyCodexInstructions(): void {
-  const path = instructionsFile("codex");
+  const path = instructionsFile(NATIVE_CLIENT_ID.CODEX);
   const expected = createHash("sha256").update(BRAIN_INSTRUCTIONS).digest("hex");
   check(path && artifactIdentity("instructions", path) === expected);
 }
 
-export async function doctor(options: DoctorOptions): Promise<number> {
+export async function doctor(options: DoctorOptions): Promise<ExitCode> {
   heading("brain doctor", "Checks installed Brain clients and runs a workspace probe.");
-  const supported = ["claude-code", "codex"];
   const selected = new Set(options.clients);
-  if ([...selected].some((id) => !supported.includes(id))) {
-    item("fail", "doctor", "Choose claude-code or codex with --client.");
-    return 1;
+  if (
+    [...selected].some(
+      (id) => !DOCTOR_CLIENT_IDS.some((supportedId) => supportedId === id),
+    )
+  ) {
+    item("fail", "doctor", `Choose ${DOCTOR_CLIENT_IDS.join(" or ")} with --client.`);
+    return EXIT_CODE.FAILURE;
   }
   let ownership: InstallOwnership;
   try {
     ownership = new InstallOwnership();
   } catch {
     item("fail", "doctor", "Managed installation ownership check failed");
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
   let checked = 0;
   let failures = 0;
-  for (const id of supported) {
+  for (const id of DOCTOR_CLIENT_IDS) {
     if (selected.size && !selected.has(id)) continue;
     const target = targetById(id);
     check(target && target.writer.kind !== "json");
@@ -362,7 +371,7 @@ export async function doctor(options: DoctorOptions): Promise<number> {
       checked++;
       stage = "native skills";
       verifySkills(installation.skills);
-      if (id === "codex") {
+      if (id === NATIVE_CLIENT_ID.CODEX) {
         stage = "managed instructions";
         verifyCodexInstructions();
       }
@@ -393,5 +402,5 @@ export async function doctor(options: DoctorOptions): Promise<number> {
   }
   if (checked === 0 && failures === 0)
     item("fail", "doctor", "No Brain installation found. Run brain connect.");
-  return checked > 0 && failures === 0 ? 0 : 1;
+  return checked > 0 && failures === 0 ? EXIT_CODE.SUCCESS : EXIT_CODE.FAILURE;
 }

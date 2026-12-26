@@ -10,7 +10,12 @@ import { parse } from "jsonc-parser";
 import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import { codexConfigPath, probeCodex, writeCodexConfig } from "./codex-config.js";
 import { editCodexToml } from "./codex-toml.js";
-import { type NativeIntent, identity, optionalText } from "./install-ownership.js";
+import {
+  NATIVE_STAGE,
+  type NativeIntent,
+  identity,
+  optionalText,
+} from "./install-ownership.js";
 import {
   WriteError,
   bearerOf,
@@ -115,7 +120,7 @@ export type PluginSource =
 
 export function pluginSource(): PluginSource {
   const root = ownPackageRoot();
-  if (root && existsSync(join(root, ".claude-plugin", "marketplace.json"))) {
+  if (root && existsSync(join(root, ...claudeMarketplaceManifest))) {
     return { kind: "directory", path: root };
   }
   return { kind: "github", repo: MARKETPLACE_SOURCE };
@@ -236,10 +241,9 @@ export function fileInstallIntent(
   return {
     kind: "intent",
     intent: {
-      stage: "native configuration",
+      stage: NATIVE_STAGE.CONFIGURATION,
       before,
       after: identity(entry),
-      bootstrap: null,
       marketplace: null,
     },
   } as const;
@@ -257,7 +261,10 @@ export function observeInstall(target: ClientTarget, intent: NativeIntent) {
   return {
     server: snapshot.fingerprint,
     marketplace,
-    bootstrap: intent.bootstrap === null ? undefined : snapshot.bootstrap,
+    stable:
+      intent.stage === NATIVE_STAGE.INSTALL || intent.stage === NATIVE_STAGE.REFRESH
+        ? snapshot.stable
+        : undefined,
   };
 }
 
@@ -374,8 +381,10 @@ function viaPlugin(
   }
 
   const source = pluginSource();
+  const initial = claudePluginSnapshot(bin);
+  if (initial.kind === "unreadable") return fail(initial.reason);
+  const before = initial.kind === "absent" ? null : initial.fingerprint;
   let marketplace: string | null = null;
-  const initial = checkpoint ? (serverIdentity(target) ?? null) : null;
   const marketplaceFailure = ensureMarketplace(
     bin,
     source,
@@ -383,10 +392,9 @@ function viaPlugin(
       (() => {
         marketplace = identity(sourceArgument(source));
         checkpoint({
-          stage: "Claude marketplace registration",
-          before: initial,
+          stage: NATIVE_STAGE.MARKETPLACE,
+          before,
           after: null,
-          bootstrap: null,
           marketplace,
         });
       }),
@@ -394,94 +402,51 @@ function viaPlugin(
   if (marketplaceFailure) return fail(marketplaceFailure);
 
   const id = `${PLUGIN}@${MARKETPLACE}`;
-
-  let bootstrap: string | null = null;
-  if (checkpoint) {
-    if ((serverIdentity(target) ?? null) !== initial) {
-      return fail("The Brain plugin changed during marketplace registration.");
-    }
-    if (initial === null && source.kind === "directory") {
-      const root = realpathSync(join(source.path, "clients", "claude-code"));
-      const manifest: unknown = JSON.parse(
-        readFileSync(join(root, ".claude-plugin", "plugin.json"), "utf8"),
-      );
-      if (!isRecord(manifest) || typeof manifest.version !== "string") {
-        return fail("Could not identify the planned Brain plugin manifest.");
-      }
-      bootstrap = identity([sourceArgument(source), root, manifest.version, manifest]);
-    }
-    checkpoint({
-      stage: "Claude plugin installation",
-      before: initial,
-      after: null,
-      bootstrap,
-      marketplace,
-    });
+  const firstInstall = initial.kind === "absent";
+  const stage = firstInstall ? NATIVE_STAGE.INSTALL : NATIVE_STAGE.REFRESH;
+  const fetched = fetchMarketplace(bin);
+  if (fetched) return fail(fetched);
+  const optionsIdentity = firstInstall ? emptyClaudeOptions : initial.optionsIdentity;
+  const expected = plannedClaudePlugin(
+    bin,
+    serverLocation(target),
+    source,
+    optionsIdentity,
+  );
+  if (!expected) return fail(`Could not verify the planned Brain plugin (${stage}).`);
+  const observed = claudePluginSnapshot(bin);
+  if (
+    observed.kind === "unreadable" ||
+    (observed.kind === "absent" ? null : observed.fingerprint) !== before
+  ) {
+    return fail(`The active Brain plugin changed before native mutation (${stage}).`);
   }
 
-  const installed = run(bin, ["plugin", "install", id, "--scope", "user", "--json"]);
-  if (installed.code !== 0) {
-    return {
-      client: target,
-      status: "failed",
-      detail: looksUnsupported(installed)
-        ? "this version of Claude Code cannot install plugins non-interactively — update it, then run connect again"
-        : "could not install the Brain plugin. Check Claude Code’s plugin settings and run connect again.",
-    };
-  }
+  checkpoint?.({
+    stage,
+    before,
+    after: expected,
+    marketplace,
+    refreshOwner: firstInstall ? undefined : initial.refreshOwner,
+  });
+  const refreshed = firstInstall ? installPlugin(bin, id) : refreshPlugin(bin, id);
+  if (refreshed.kind === "failed") return fail(refreshed.detail);
 
-  let optionsBeforeRefresh: string | undefined;
-  if (checkpoint) {
-    const snapshot = claudePluginSnapshot(bin);
-    if (
-      snapshot.kind === "absent" ||
-      snapshot.kind === "unreadable" ||
-      (bootstrap !== null && snapshot.bootstrap !== bootstrap) ||
-      (initial !== null && snapshot.fingerprint !== initial)
-    ) {
-      return fail("Could not verify the Brain plugin after native installation.");
-    }
-    optionsBeforeRefresh = snapshot.optionsIdentity;
-    checkpoint({
-      stage: "Claude plugin refresh",
-      before: snapshot.fingerprint,
-      after: null,
-      bootstrap,
-      marketplace,
-    });
+  const snapshot = claudePluginSnapshot(bin, spec);
+  if (
+    snapshot.kind === "absent" ||
+    snapshot.kind === "unreadable" ||
+    !snapshot.planned ||
+    snapshot.stable !== expected
+  ) {
+    return fail(`Could not verify the Brain plugin after native mutation (${stage}).`);
   }
-  const refreshed = refreshPlugin(bin, id);
-  if (refreshed.kind === "failed") {
-    return { client: target, status: "failed", detail: refreshed.detail };
-  }
-
-  const missing = missingPluginSpace(bin, id);
-  if (missing) {
-    return {
-      client: target,
-      status: "failed",
-      detail: pluginSpaceRemedy(missing, source),
-    };
-  }
-
-  if (checkpoint) {
-    const snapshot = claudePluginSnapshot(bin, spec);
-    if (
-      snapshot.kind === "absent" ||
-      snapshot.kind === "unreadable" ||
-      !snapshot.planned ||
-      snapshot.optionsIdentity !== optionsBeforeRefresh
-    ) {
-      return fail("Could not verify the Brain plugin before saving workspace options.");
-    }
-    checkpoint({
-      stage: "Claude workspace options",
-      before: snapshot.fingerprint,
-      after: snapshot.planned,
-      bootstrap: null,
-      marketplace,
-    });
-  }
+  checkpoint?.({
+    stage: NATIVE_STAGE.OPTIONS,
+    before: snapshot.fingerprint,
+    after: snapshot.planned,
+    marketplace,
+  });
   const stored = storePluginConfig(bin, id, spec);
   if (stored.status === "failed") {
     return { client: target, status: "failed", detail: stored.detail };
@@ -501,28 +466,28 @@ type Refresh =
   | { kind: "updated"; detail: string }
   | { kind: "failed"; detail: string };
 
-/**
- * Bring an installed plugin to the marketplace's current version.
- *
- * `plugin install` leaves an installed plugin at the version it has, so the
- * skills and hooks it carries stay at that version until `plugin update`
- * runs. The marketplace is refreshed first, because a GitHub marketplace is a
- * clone and offers only the version it last fetched. A directory marketplace
- * refreshes from the folder. The plugin's version is the package version
- * (release-please writes both), so every release is an update here.
- */
-function refreshPlugin(bin: string, id: string): Refresh {
+function fetchMarketplace(bin: string): string | undefined {
   const fetched = run(bin, ["plugin", "marketplace", "update", MARKETPLACE], {
     timeoutMs: 120_000,
   });
-  if (fetched.code !== 0) {
-    return {
-      kind: "failed",
-      detail: fetched.timedOut
-        ? `refreshing the ${MARKETPLACE} marketplace timed out — check your network, then run connect again`
-        : `could not refresh the ${MARKETPLACE} marketplace. Check its source and run connect again.`,
-    };
-  }
+  if (fetched.code === 0) return undefined;
+  return fetched.timedOut
+    ? `refreshing the ${MARKETPLACE} marketplace timed out — check your network, then run connect again`
+    : `could not refresh the ${MARKETPLACE} marketplace. Check its source and run connect again.`;
+}
+
+function installPlugin(bin: string, id: string): Refresh {
+  const result = run(bin, ["plugin", "install", id, "--scope", "user", "--json"]);
+  if (result.code === 0) return { kind: "current" };
+  return {
+    kind: "failed",
+    detail: looksUnsupported(result)
+      ? "this version of Claude Code cannot install plugins non-interactively — update it, then run connect again"
+      : "could not install the Brain plugin. Check Claude Code’s plugin settings and run connect again.",
+  };
+}
+
+function refreshPlugin(bin: string, id: string): Refresh {
   const updated = run(bin, ["plugin", "update", id, "--scope", "user", "--json"], {
     timeoutMs: 120_000,
   });
@@ -605,53 +570,32 @@ export function activePluginFolder(
   );
 }
 
-/** Verify the active plugin can use the approved HTTP workspace. */
-function missingPluginSpace(bin: string, id: string): string | undefined {
-  const folder = activePluginFolder(bin, id);
-  if (!folder) return "the installed plugin could not be found in `claude plugin list`";
-  return pluginWorkspaceProblem(folder);
-}
-
-function pluginWorkspaceProblem(folder: string): string | undefined {
-  const path = join(folder, ".claude-plugin", "plugin.json");
-  let manifest: unknown;
-  try {
-    manifest = JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return `its manifest ${path} could not be read`;
-  }
-  const declared = isRecord(manifest) ? manifest : {};
-  const userConfig = isRecord(declared.userConfig) ? declared.userConfig : {};
-  for (const name of ["api_key", "brain_space", "mcp_url", "brain_url"]) {
+function validClaudeWorkspace(manifest: Readonly<Record<string, unknown>>): boolean {
+  const { userConfig, mcpServers } = manifest;
+  if (!isRecord(userConfig) || !isRecord(mcpServers)) return false;
+  if (
+    !Object.keys(userConfig).every((name) =>
+      claudeOptionNames.some((known) => known === name),
+    )
+  )
+    return false;
+  for (const name of claudeOptionNames.slice(0, -1)) {
     const option = userConfig[name];
     if (
       !isRecord(option) ||
       option.type !== "string" ||
       (name === "api_key" && option.sensitive !== true)
-    ) {
-      return `its manifest ${path} lacks the required \`${name}\` option`;
-    }
+    )
+      return false;
   }
-  const servers = isRecord(declared.mcpServers) ? declared.mcpServers : {};
-  const server = isRecord(servers.brain) ? servers.brain : {};
-  const headers = isRecord(server.headers) ? server.headers : {};
-  if (
-    server.type !== "http" ||
-    server.url !== "${user_config.mcp_url}" ||
-    headers.Authorization !== "Bearer ${user_config.api_key}" ||
-    headers["X-Brain-Space"] !== "${user_config.brain_space}"
-  ) {
-    return `its manifest ${path} does not bind the HTTP endpoint, credential and space to the Brain MCP server`;
-  }
-  return undefined;
-}
-
-/** The failure line for a plugin without per-install space support. */
-function pluginSpaceRemedy(missing: string, source: PluginSource): string {
-  const what = `the installed Brain plugin cannot take the space this connect granted: ${missing}`;
-  return source.kind === "github"
-    ? `${what}. The ${MARKETPLACE} marketplace (${source.repo}) does not publish a plugin with it yet — run connect from a brain-kit checkout (\`node dist/bin.js connect\`), which installs the plugin from that checkout`
-    : `${what}. This checkout's plugin (${source.path}/clients/claude-code) lacks it — update the checkout, then run connect again`;
+  const server = mcpServers[SERVER_NAME];
+  if (!isRecord(server) || !isRecord(server.headers)) return false;
+  return (
+    server.type === "http" &&
+    server.url === "${user_config.mcp_url}" &&
+    server.headers.Authorization === "Bearer ${user_config.api_key}" &&
+    server.headers["X-Brain-Space"] === "${user_config.brain_space}"
+  );
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -697,6 +641,7 @@ function ensureMarketplace(
 export type MarketplaceState = {
   kind: "ours" | "foreign" | "absent";
   where: string | undefined;
+  installLocation?: string;
 };
 
 /** Whether `name` is registered, and whether it points at our source. */
@@ -722,7 +667,13 @@ function findMarketplace(bin: string, name: string): MarketplaceState | undefine
   // Ours means the published repository or a brain-kit checkout. A wrong
   // "ours" is destructive (`marketplace remove` uninstalls every plugin from
   // it), so anything unrecognised is foreign.
-  if (where !== undefined && isOurLocation(where)) return { kind: "ours", where };
+  if (where !== undefined && isOurLocation(where))
+    return {
+      kind: "ours",
+      where,
+      installLocation:
+        typeof entry.installLocation === "string" ? entry.installLocation : undefined,
+    };
   return { kind: "foreign", where };
 }
 
@@ -825,7 +776,10 @@ function configuredServers(target: ClientTarget): Record<string, unknown> {
   return servers;
 }
 
-export function serverIdentity(target: ClientTarget): string | undefined {
+export function serverIdentity(
+  target: ClientTarget,
+  expectedRefreshOwner?: string,
+): string | undefined {
   const writer = target.writer;
   if (writer.kind !== "plugin") {
     const entry = configuredServers(target)[SERVER_NAME];
@@ -833,7 +787,13 @@ export function serverIdentity(target: ClientTarget): string | undefined {
   }
   const snapshot = claudePluginSnapshot(writer.bin);
   if (snapshot.kind === "unreadable") throw new Error(snapshot.reason);
-  return snapshot.kind === "absent" ? undefined : snapshot.fingerprint;
+  if (snapshot.kind === "absent") return undefined;
+  if (
+    expectedRefreshOwner !== undefined &&
+    snapshot.refreshOwner === expectedRefreshOwner
+  )
+    return expectedRefreshOwner;
+  return snapshot.fingerprint;
 }
 
 function standaloneClaudeRoute(bin: string, name: string) {
@@ -862,9 +822,86 @@ type ClaudePluginSnapshot =
 type PluginProof = {
   fingerprint: string;
   optionsIdentity: string;
-  bootstrap?: string;
+  stable: string;
+  refreshOwner?: string;
   planned?: string;
 };
+
+const claudeManifestPath = [".claude-plugin", "plugin.json"] as const;
+const claudeOptionNames = [
+  "api_key",
+  "brain_url",
+  "brain_space",
+  "mcp_url",
+  "subject",
+] as const;
+const emptyClaudeOptions = identity(claudeOptionNames.map(() => ""));
+const claudeMarketplaceManifest = [".claude-plugin", "marketplace.json"] as const;
+const claudePluginSourcePath = "./clients/claude-code";
+
+function pluginManifest(root: string): unknown {
+  return JSON.parse(readFileSync(join(root, ...claudeManifestPath), "utf8"));
+}
+
+function plannedClaudePlugin(
+  bin: string,
+  profile: string,
+  source: PluginSource,
+  optionsIdentity: string,
+): string | undefined {
+  const market = marketplaceState(bin);
+  if (
+    market.kind !== "ours" ||
+    !market.where ||
+    !market.installLocation ||
+    !isSameSource(market.where, source)
+  )
+    return undefined;
+  try {
+    const checkout = realpathSync(market.installLocation);
+    if (source.kind === "directory" && checkout !== source.path) return undefined;
+    const index: unknown = JSON.parse(
+      readFileSync(join(checkout, ...claudeMarketplaceManifest), "utf8"),
+    );
+    if (!isRecord(index) || index.name !== MARKETPLACE || !Array.isArray(index.plugins))
+      return undefined;
+    const entries = index.plugins.filter(
+      (entry) => isRecord(entry) && entry.name === PLUGIN,
+    );
+    if (entries.length !== 1 || entries[0].source !== claudePluginSourcePath)
+      return undefined;
+    const root = realpathSync(join(checkout, entries[0].source));
+    if (root !== join(checkout, claudePluginSourcePath)) return undefined;
+    const manifest = pluginManifest(root);
+    if (
+      !isRecord(manifest) ||
+      manifest.name !== PLUGIN ||
+      !validClaudeWorkspace(manifest) ||
+      typeof manifest.version !== "string" ||
+      !/^[\w][\w.+-]*$/.test(manifest.version)
+    )
+      return undefined;
+    const installPath = join(
+      profile,
+      "plugins",
+      "cache",
+      MARKETPLACE,
+      PLUGIN,
+      manifest.version,
+    );
+    return identity([
+      market.where,
+      checkout,
+      manifest.version,
+      installPath,
+      source.kind === "directory" ? root : installPath,
+      manifest,
+      optionsIdentity,
+    ]);
+  } catch {
+    return undefined;
+  }
+}
 
 export function claudePluginSnapshot(
   bin: string,
@@ -922,20 +959,13 @@ export function claudePluginSnapshot(
     );
     if (!folder) return unreadable("Could not locate the active Brain plugin");
     const root = realpathSync(folder);
-    const manifest: unknown = JSON.parse(
-      readFileSync(join(root, ".claude-plugin", "plugin.json"), "utf8"),
-    );
-    const names = ["api_key", "brain_url", "brain_space", "mcp_url", "subject"] as const;
+    const manifest = pluginManifest(root);
+    const names = claudeOptionNames;
     if (
       !isRecord(manifest) ||
-      !isRecord(manifest.userConfig) ||
-      !isRecord(manifest.mcpServers) ||
+      !validClaudeWorkspace(manifest) ||
       !isRecord(plugin.mcpServers) ||
-      identity(plugin.mcpServers.brain) !== identity(manifest.mcpServers.brain) ||
-      pluginWorkspaceProblem(root) !== undefined ||
-      !Object.keys(manifest.userConfig).every((name) =>
-        names.some((known) => known === name),
-      )
+      identity(plugin.mcpServers) !== identity(manifest.mcpServers)
     ) {
       return unreadable("Could not identify the active Brain plugin options");
     }
@@ -977,28 +1007,41 @@ export function claudePluginSnapshot(
     if (key && !key.startsWith(KEY_PREFIX))
       return unreadable("The active Claude Code plugin credential is invalid");
 
-    const metadata = [
-      market.where,
-      plugin.version,
-      plugin.installPath,
-      root,
-      plugin.installedAt,
-      plugin.lastUpdated,
-      plugin.mcpServers.brain,
-    ];
-    const fingerprint = (values: typeof options) =>
+    const checkout = market.installLocation ? realpathSync(market.installLocation) : null;
+    const provenance = [market.where, checkout, plugin.version, plugin.installPath, root];
+
+    const optionIdentity = (values: typeof options) =>
+      identity(names.map((name) => values[name]));
+    const fingerprint = (values: typeof options, document = manifest) =>
       identity([
-        ...metadata,
-        names.map((name) =>
-          name === "api_key" ? identity(values.api_key) : values[name],
-        ),
+        [...provenance, document],
+        plugin.installedAt,
+        plugin.lastUpdated,
+        optionIdentity(values),
       ]);
+    const optionsIdentity = optionIdentity(options);
     const proof: PluginProof = {
       fingerprint: fingerprint(options),
-      optionsIdentity: identity(names.map((name) => options[name])),
+      optionsIdentity,
+      stable: identity([...provenance, manifest, optionsIdentity]),
     };
-    if (names.every((name) => options[name] === ""))
-      proof.bootstrap = identity([market.where, root, plugin.version, manifest]);
+    // A directory version change may use the installed cache to prove prior ownership.
+    if (
+      checkout === market.where &&
+      root === join(checkout, claudePluginSourcePath) &&
+      typeof plugin.installPath === "string" &&
+      manifest.version !== plugin.version &&
+      existsSync(join(plugin.installPath, ...claudeManifestPath))
+    ) {
+      const cached = pluginManifest(plugin.installPath);
+      if (
+        isRecord(cached) &&
+        cached.version === plugin.version &&
+        identity(cached.mcpServers) === identity(manifest.mcpServers)
+      ) {
+        proof.refreshOwner = fingerprint(options, cached);
+      }
+    }
     if (intended?.space) {
       proof.planned = fingerprint({
         api_key: intended.apiKey,

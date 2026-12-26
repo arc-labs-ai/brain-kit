@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { writeOwnerOnly } from "../fs/atomic.js";
 import { codexHome } from "./codex-config.js";
 import { bundledSkillsDir } from "./skills.js";
+import { NATIVE_CLIENT_ID } from "./targets.js";
 
 const START =
   "<!-- brain:start — written by @brain-db/cli; `npx @brain-db/cli disconnect` removes it -->";
@@ -37,7 +38,7 @@ ${END}`;
  */
 export function instructionsFile(clientId: string): string | undefined {
   switch (clientId) {
-    case "codex": {
+    case NATIVE_CLIENT_ID.CODEX: {
       const override = join(codexHome(), "AGENTS.override.md");
       return existsSync(override) ? override : join(codexHome(), "AGENTS.md");
     }

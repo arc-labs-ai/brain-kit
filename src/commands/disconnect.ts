@@ -32,6 +32,7 @@ import {
 } from "../clients/install.js";
 import { type ClientTarget, targets } from "../clients/targets.js";
 import { ConnectClient } from "../connect/index.js";
+import { EXIT_CODE, type ExitCode } from "../exit-code.js";
 import { heading, item, problem } from "../ui.js";
 
 export type DisconnectOptions = {
@@ -44,12 +45,12 @@ export type DisconnectOptions = {
   fetch?: typeof globalThis.fetch;
 };
 
-export async function disconnect(options: DisconnectOptions): Promise<number> {
+export async function disconnect(options: DisconnectOptions): Promise<ExitCode> {
   heading("brain disconnect", "Remove the Brain installation from selected clients.");
   const chosen = resolveClients(options.clients);
   if (!Array.isArray(chosen)) {
     problem(chosen.what, chosen.remedy);
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
 
   try {
@@ -68,13 +69,13 @@ export async function disconnect(options: DisconnectOptions): Promise<number> {
         "Another Brain installation operation is in progress.",
         "Wait for it to finish, then retry.",
       );
-      return 3;
+      return EXIT_CODE.OWNERSHIP_BUSY;
     }
     problem(
       "Could not access installation ownership.",
       "Check ~/.brain before retrying.",
     );
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
 }
 
@@ -82,7 +83,7 @@ async function removeChosen(
   chosen: ClientTarget[],
   ownership: InstallOwnership,
   options: DisconnectOptions,
-): Promise<number> {
+): Promise<ExitCode> {
   let failed = false;
   for (const target of chosen) {
     try {
@@ -145,7 +146,7 @@ async function removeChosen(
       );
     }
   }
-  return failed ? 1 : 0;
+  return failed ? EXIT_CODE.FAILURE : EXIT_CODE.SUCCESS;
 }
 
 class RemovalError extends Error {}

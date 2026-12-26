@@ -1,20 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  constants,
-  closeSync,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { writeOwnerOnly } from "../fs/atomic.js";
 import { BRAIN_INSTRUCTIONS } from "./instructions.js";
+import { OwnershipGuardBusy, acquireOwnershipGuard } from "./ownership-guard.js";
 
 export type Artifact = {
   kind: "skill" | "instructions" | "archive" | "marketplace";
@@ -35,20 +25,22 @@ export type Installation = {
   artifacts: Artifact[];
 };
 
-const stages = [
-  "native configuration",
-  "Claude marketplace registration",
-  "Claude plugin installation",
-  "Claude plugin refresh",
-  "Claude workspace options",
-] as const;
+export const NATIVE_STAGE = {
+  CONFIGURATION: "native configuration",
+  MARKETPLACE: "Claude marketplace registration",
+  INSTALL: "Claude plugin installation",
+  REFRESH: "Claude plugin refresh",
+  OPTIONS: "Claude workspace options",
+} as const;
+
+const stages = Object.values(NATIVE_STAGE);
 
 export type NativeIntent = {
   stage: (typeof stages)[number];
   before: string | null;
   after: string | null;
-  bootstrap: string | null;
   marketplace: string | null;
+  refreshOwner?: string;
 };
 
 export class InstallRecoveryError extends Error {
@@ -58,6 +50,12 @@ export class InstallRecoveryError extends Error {
 }
 
 const maxPendingBytes = 1_048_576;
+
+type ObserveNative = (intent: NativeIntent) => {
+  server: string | null;
+  stable?: string;
+  marketplace?: string | null;
+};
 
 type Pending = {
   installation: Omit<Installation, "server" | "artifacts">;
@@ -188,42 +186,20 @@ function validInstallation(value: unknown): value is Installation {
   );
 }
 
+export const INSTALL_OWNERSHIP_LOCK = "install-ownership.lock";
+
 export class InstallOwnershipBusy extends Error {}
 
 export function lockInstallOwnership(): () => void {
   const directory = join(homedir(), ".brain");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
 
-  // All writers lock the same inode. Closing the last descriptor releases it,
-  // including when the writer is killed. The lock file stays in place.
-  const fd = openSync(
-    join(directory, "install-ownership.lock"),
-    constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    0o600,
-  );
   try {
-    if (!fstatSync(fd).isFile()) throw new Error("Ownership lock is not a regular file");
-    const mac = process.platform === "darwin";
-    const result = spawnSync(
-      mac ? "/usr/bin/perl" : "/usr/bin/flock",
-      mac
-        ? [
-            "-MFcntl=:flock",
-            "-MErrno=EWOULDBLOCK",
-            "-e",
-            'open(my $lock, "+<&=STDIN") or exit 1; exit 0 if flock($lock, LOCK_EX | LOCK_NB); exit($! == EWOULDBLOCK ? 75 : 1);',
-          ]
-        : ["-x", "-n", "-E", "75", "0"],
-      { stdio: [fd, "ignore", "pipe"], timeout: 5_000 },
-    );
-    if (result.error) throw result.error;
-    if (result.status === 75) throw new InstallOwnershipBusy();
-    if (result.status !== 0) throw new Error("Could not lock installation ownership");
+    return acquireOwnershipGuard(join(directory, INSTALL_OWNERSHIP_LOCK));
   } catch (error) {
-    closeSync(fd);
+    if (error instanceof OwnershipGuardBusy) throw new InstallOwnershipBusy();
     throw error;
   }
-  return () => closeSync(fd);
 }
 
 export class InstallOwnership {
@@ -274,7 +250,7 @@ export class InstallOwnership {
     );
   }
 
-  begin(installation: Pending["installation"], native: NativeIntent): void {
+  #begin(installation: Pending["installation"], native: NativeIntent): void {
     const pending: Pending = { installation, native };
     const contents = `${JSON.stringify(pending)}\n`;
     if (Buffer.byteLength(contents) > maxPendingBytes)
@@ -282,14 +258,39 @@ export class InstallOwnership {
     writeOwnerOnly(this.#pendingPath(installation.client), contents);
   }
 
+  checkpoint(
+    installation: Pending["installation"],
+    native: NativeIntent,
+    previous: NativeIntent | undefined,
+    partial: PartialInstallation | undefined,
+    observe: ObserveNative,
+  ): void {
+    if (previous?.stage === NATIVE_STAGE.REFRESH && this.get(installation.client)) {
+      const recovered = this.recover(installation.client, installation.location, observe);
+      if (!recovered.completed || recovered.installation?.server !== native.before) {
+        throw new InstallRecoveryError(
+          previous.stage,
+          "Could not recover the active credential before saving workspace options.",
+        );
+      }
+    }
+    try {
+      this.#begin(installation, {
+        ...native,
+        marketplace: native.marketplace ?? partial?.marketplace ?? null,
+      });
+    } catch {
+      throw new InstallRecoveryError(
+        native.stage,
+        "Could not publish pending ownership.",
+      );
+    }
+  }
+
   recover(
     client: string,
     location: string,
-    observe: (native: NativeIntent) => {
-      server: string | null;
-      bootstrap?: string;
-      marketplace?: string | null;
-    },
+    observe: ObserveNative,
     dryRun = false,
   ): { installation?: Installation; partial?: PartialInstallation; completed?: true } {
     const path = this.#pendingPath(client);
@@ -310,12 +311,12 @@ export class InstallOwnership {
       pending.installation.client !== client ||
       !record(pending.native) ||
       !stages.includes(pending.native.stage as NativeIntent["stage"]) ||
-      ![
-        pending.native.before,
-        pending.native.after,
-        pending.native.bootstrap,
-        pending.native.marketplace,
-      ].every((value) => value === null || fingerprint(value))
+      (pending.native.refreshOwner !== undefined &&
+        (pending.native.stage !== NATIVE_STAGE.REFRESH ||
+          !fingerprint(pending.native.refreshOwner))) ||
+      ![pending.native.before, pending.native.after, pending.native.marketplace].every(
+        (value) => value === null || fingerprint(value),
+      )
     ) {
       throw new Error("Invalid pending installation");
     }
@@ -330,16 +331,31 @@ export class InstallOwnership {
     } catch {
       throw mismatch("Could not verify the native state. Preserved the installation.");
     }
-    const { server, bootstrap, marketplace } = observed;
+    const { server, stable, marketplace } = observed;
     if (
       native.marketplace !== null &&
-      marketplace !== null &&
-      marketplace !== native.marketplace
+      marketplace !== native.marketplace &&
+      (marketplace !== null || server !== null)
     ) {
       throw mismatch("The marketplace changed. Preserved the installation.");
     }
     const current = this.get(client);
-    if (server !== null && server === native.after) {
+    const pluginMutation =
+      native.stage === NATIVE_STAGE.INSTALL || native.stage === NATIVE_STAGE.REFRESH;
+    const matchesPlan =
+      native.after !== null &&
+      (pluginMutation ? stable === native.after : server === native.after);
+    // Only an options checkpoint can publish a new credential.
+    const recoveredRefresh =
+      native.stage === NATIVE_STAGE.REFRESH && matchesPlan && current !== undefined;
+    if (
+      recoveredRefresh &&
+      current.server !== (native.refreshOwner ?? native.before) &&
+      current.server !== server
+    ) {
+      throw mismatch("The prior ownership changed. Preserved the installation.");
+    }
+    if (server !== null && matchesPlan && (!pluginMutation || recoveredRefresh)) {
       const artifacts = [...(current?.artifacts ?? [])];
       if (
         native.marketplace !== null &&
@@ -350,7 +366,11 @@ export class InstallOwnership {
       ) {
         artifacts.push({ kind: "marketplace", path: location, identity: marketplace });
       }
-      const completed = { ...installation, server, artifacts };
+      const completed = {
+        ...(recoveredRefresh ? current : installation),
+        server,
+        artifacts,
+      };
       if (dryRun) return { installation: completed, completed: true };
       try {
         this.save(completed);
@@ -364,14 +384,26 @@ export class InstallOwnership {
     }
     if (
       server !== native.before &&
-      !(native.bootstrap !== null && bootstrap === native.bootstrap) &&
-      !(server === null && native.stage.startsWith("Claude "))
+      !(pluginMutation && matchesPlan) &&
+      !(
+        server === null &&
+        current === undefined &&
+        native.stage !== NATIVE_STAGE.CONFIGURATION
+      )
     ) {
       throw mismatch("The native entry changed. Preserved the installation.");
     }
     const managedMarketplace =
       marketplace === native.marketplace ? native.marketplace : null;
-    if (server !== (current?.server ?? null) || managedMarketplace !== null) {
+    const ownedRefreshBefore =
+      native.stage === NATIVE_STAGE.REFRESH &&
+      server === native.before &&
+      current?.server === native.refreshOwner &&
+      current !== undefined;
+    if (
+      (!ownedRefreshBefore && server !== (current?.server ?? null)) ||
+      managedMarketplace !== null
+    ) {
       return {
         installation: current,
         partial: { stage: native.stage, server, marketplace: managedMarketplace },

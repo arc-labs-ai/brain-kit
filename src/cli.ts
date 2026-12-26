@@ -8,6 +8,7 @@
  */
 
 import { knownIds } from "./clients/index.js";
+import { DOCTOR_CLIENT_IDS } from "./clients/targets.js";
 import { connect, disconnect, doctor } from "./commands/index.js";
 import { machineName } from "./connect/index.js";
 import { say } from "./ui.js";
@@ -178,19 +179,20 @@ export const USAGE = `
     --self-host          run the MCP server locally instead of dialling
                          the hosted one — for self-hosting and CI
     --client <id>        select only this client; repeatable
-                         doctor supports claude-code and codex
+                         doctor supports ${DOCTOR_CLIENT_IDS.join(" and ")}
                          (${knownIds().join(", ")})
     --key-stdin          read the key from stdin instead of opening the
                          browser — for CI and headless machines; or set
                          BRAIN_MCP_API_KEY. A key is never an argument
-    --namespace <name>   label the install with this namespace instead of
-                         asking the backend which one the key belongs to
+    --namespace <name>   require a supplied key's namespace at its issuer
+                         to match this name
     --machine <name>     what to call this machine on the approval screen
                          (default: the computer's name)
     --no-browser         print the URL instead of opening one
     --keep-skills        disconnect: leave the shared skills in place
-    --keep-key           disconnect: leave this machine's key working
-                         (by default it is revoked first)
+    --keep-key           disconnect: preserve an otherwise revocable key
+                         (only proven unshared handoff keys are eligible
+                         for revocation by default)
     --dry-run            say what would change, write nothing; connect
                          opens no approval request
     -h, --help           this

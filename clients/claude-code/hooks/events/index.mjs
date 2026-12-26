@@ -5,6 +5,6 @@
  * the detached worker runs; and the guide SessionStart gives Claude.
  */
 
-export { runHook } from "./dispatch.mjs";
 export { runDistillJob } from "./checkpoint.mjs";
+export { runHook } from "./dispatch.mjs";
 export { sessionGuide } from "./session-start.mjs";

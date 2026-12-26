@@ -124,7 +124,7 @@ const RULES = [
       /** @type {string} */ value,
     ) =>
       value.includes(REDACTED) ||
-        PROSE_NON_SECRET.has(value.toLowerCase().replace(/[.!?)]+$/, ""))
+      PROSE_NON_SECRET.has(value.toLowerCase().replace(/[.!?)]+$/, ""))
         ? all
         : `${lead}${REDACTED}`,
   ],

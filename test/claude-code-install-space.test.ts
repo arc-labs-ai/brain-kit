@@ -2,11 +2,11 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -14,8 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { claudePluginSnapshot, install, serverIdentity } from "../src/clients/install.js";
 import { installedKey } from "../src/clients/keys.js";
-import { targetById } from "../src/clients/targets.js";
+import { NATIVE_CLIENT_ID, targetById } from "../src/clients/targets.js";
 import { connect } from "../src/commands/connect.js";
+
+import { EXIT_CODE } from "../src/exit-code.js";
 
 const ID = "brain@arc-labs";
 const KEY = "brain_fixture_claude_key";
@@ -24,7 +26,13 @@ const MCP = "http://127.0.0.1:8765/mcp";
 const SPACE = "approved";
 const SPACE_ID = "018f23b9-5b80-7000-8000-000000000001";
 const CHECKOUT = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const UPDATE = "the installed Brain plugin cannot take the space this connect granted";
+const PRIOR_VERSION = "0.1.0";
+const MARKETPLACE = "arc-labs";
+const MARKETPLACE_UPDATE = `plugin marketplace update ${MARKETPLACE}`;
+const INSTALL = `plugin install ${ID} --scope user --json`;
+const REFRESH = `plugin update ${ID} --scope user --json`;
+const SAVE_OPTIONS = `plugin configure ${ID} --values-stdin --json`;
+const UNVERIFIED_PLUGIN = "Could not verify the Brain plugin after native mutation";
 const REFUSAL =
   "could not save Brain plugin options; check the installed Claude Code version and run connect again";
 const MANIFEST = JSON.parse(
@@ -47,9 +55,12 @@ describe("Claude Code plugin space", () => {
   let pluginPath: string;
   let manifestPath: string;
   let logPath: string;
+  let cache: string;
 
   beforeEach(() => {
-    home = mkdtempSync(join(tmpdir(), "claude-code-install-space-"));
+    const scratch = resolve(CHECKOUT, "../.work/scratchpad/372-brain-cli-and-skills");
+    mkdirSync(scratch, { recursive: true });
+    home = realpathSync(mkdtempSync(join(scratch, "claude-code-install-space-")));
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
     vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, ".claude"));
@@ -58,6 +69,16 @@ describe("Claude Code plugin space", () => {
     vi.stubEnv("PATH", `${binDir}:${process.env.PATH}`);
     pluginPath = join(home, "installed-plugin");
     logPath = join(home, "invocations.jsonl");
+    cache = join(
+      home,
+      ".claude",
+      "plugins",
+      "cache",
+      MARKETPLACE,
+      MANIFEST.name,
+      MANIFEST.version,
+    );
+    listing([]);
     const manifestDir = join(pluginPath, ".claude-plugin");
     mkdirSync(manifestDir, { recursive: true });
     manifestPath = join(manifestDir, "plugin.json");
@@ -73,8 +94,20 @@ describe("Claude Code plugin space", () => {
       `#!/usr/bin/env node
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
+const id = ${JSON.stringify(ID)};
+const marketplace = ${JSON.stringify(MARKETPLACE)};
+const registry = ${JSON.stringify(join(home, "marketplaces.json"))};
+const success = ${EXIT_CODE.SUCCESS};
+const failure = ${EXIT_CODE.FAILURE};
 const optionPath = ${JSON.stringify(join(home, "options.json"))};
 const listingPath = ${JSON.stringify(join(home, "listing.json"))};
+const readListing = () => JSON.parse(fs.readFileSync(listingPath, "utf8"));
+const publishPlugin = () => {
+  const listing = readListing();
+  const entry = ${JSON.stringify(userPlugin({ installPath: cache, readFromFolder: LOCAL_PLUGIN }))};
+  const records = listing.records.filter((record) => record.id !== id || record.scope !== "user");
+  fs.writeFileSync(listingPath, JSON.stringify({ ...listing, records: [...records, entry] }));
+};
 const readOptions = () => fs.existsSync(optionPath) ? JSON.parse(fs.readFileSync(optionPath, "utf8")) : {};
 const args = process.argv.slice(2);
 const log = (entry) => fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(entry) + "\\n");
@@ -83,74 +116,75 @@ const command = args.slice(0, 2).join(" ");
 if (args[0] === "--version") {
   console.log("fixture Claude Code");
 } else if (args[0] === "--init-only") {
-  if (process.env.FIXTURE_CLAUDE_CONFIGURE === "unreadable") process.exit(0);
+  if (process.env.FIXTURE_CLAUDE_CONFIGURE === "unreadable") process.exit(success);
   const listing = JSON.parse(fs.readFileSync(listingPath, "utf8"));
-  const plugin = listing.records.find((entry) => entry.id === ${JSON.stringify(ID)} && entry.scope === "user");
+  const plugin = listing.records.find((entry) => entry.id === id && entry.scope === "user");
   const root = plugin.readFromFolder || plugin.installPath;
   const env = { ...process.env, CLAUDE_PLUGIN_ROOT: root };
   for (const [name, value] of Object.entries(readOptions())) {
     env["CLAUDE_PLUGIN_OPTION_" + name.toUpperCase()] = value;
   }
   const hook = spawnSync(process.execPath, [root + "/hooks/brain-hook.mjs", "session-start"], { env });
-  process.exitCode = hook.status ?? 1;
+  process.exitCode = hook.status ?? failure;
 } else if (command === "mcp get") {
   const state = process.env.FIXTURE_CLAUDE_MCP;
   if (state === "absent") {
     console.error('No MCP server named "brain".');
-    process.exitCode = 1;
+    process.exitCode = failure;
   } else if (state === "fails") {
     console.error("could not read user config");
-    process.exitCode = 1;
+    process.exitCode = failure;
   } else {
     console.log("brain: foreign standalone server");
   }
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace list") {
-  console.log(fs.readFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, "utf8"));
-  if (process.env.FIXTURE_CLAUDE_MARKETPLACE === "fails") process.exitCode = 1;
+  console.log(fs.readFileSync(registry, "utf8"));
+  if (process.env.FIXTURE_CLAUDE_MARKETPLACE === "fails") process.exitCode = failure;
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace remove") {
   log({ removed: args[3] });
-  fs.writeFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, "[]");
+  fs.writeFileSync(registry, "[]");
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace add") {
   log({ added: args[3] });
-  fs.writeFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, JSON.stringify([...JSON.parse(fs.readFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, "utf8")), { name: "arc-labs", source: "directory", path: args[3] }]));
+  fs.writeFileSync(registry, JSON.stringify([...JSON.parse(fs.readFileSync(registry, "utf8")), { name: marketplace, path: args[3], installLocation: args[3] }]));
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace update") {
   log({ refreshed: args[3] });
-} else if (command === "plugin update" && args[2] === ${JSON.stringify(ID)}) {
+} else if (command === "plugin update" && args[2] === id) {
   const update = process.env.FIXTURE_CLAUDE_UPDATE || "up_to_date";
   if (update === "fails") {
     console.error("update refused");
-    process.exitCode = 1;
+    process.exitCode = failure;
   } else {
+    const previous = readListing().records.find((entry) => entry.id === id && entry.scope === "user");
     if (update === "old-plugin") {
       fs.copyFileSync(${JSON.stringify(join(home, "refreshed-listing.json"))}, listingPath);
+    } else {
+      publishPlugin();
     }
-    console.log(JSON.stringify({ command: "update", outcome: "ok", updateOutcome: update, oldVersion: "0.1.0", newVersion: "0.2.0" }));
+    console.log(JSON.stringify({ command: "update", outcome: "ok", updateOutcome: update, oldVersion: previous.version, newVersion: ${JSON.stringify(MANIFEST.version)} }));
   }
 } else if (command === "plugin list") {
-  const listing = JSON.parse(fs.readFileSync(${JSON.stringify(join(home, "listing.json"))}, "utf8"));
-  if (!process.env.FIXTURE_CLAUDE_FRESH_INSTALL || fs.existsSync(process.env.FIXTURE_CLAUDE_FRESH_INSTALL)) {
-    console.log(JSON.stringify(listing.records));
-  } else console.log("[]");
+  const listing = readListing();
+  console.log(JSON.stringify(listing.records));
   process.exitCode = listing.code;
-} else if (command === "plugin install" && args[2] === ${JSON.stringify(ID)}) {
+} else if (command === "plugin install" && args[2] === id) {
   if (process.env.FIXTURE_CLAUDE_INSTALL === "fails") {
     console.error("native install refused", ${JSON.stringify(KEY)});
-    process.exitCode = 1;
-  } else if (process.env.FIXTURE_CLAUDE_FRESH_INSTALL) {
-    fs.writeFileSync(process.env.FIXTURE_CLAUDE_FRESH_INSTALL, "installed");
+    process.exitCode = failure;
+  } else if (process.env.FIXTURE_CLAUDE_INSTALL !== "missing-entry") {
+    publishPlugin();
   }
-} else if (command === "plugin configure" && args[2] === ${JSON.stringify(ID)} && args[3] === "--values-stdin") {
+} else if (command === "plugin configure" && args[2] === id && args[3] === "--values-stdin") {
   const values = JSON.parse(fs.readFileSync(0, "utf8"));
   log({ values });
   if (process.env.FIXTURE_CLAUDE_CONFIGURE === "refuses") {
     console.error("could not save", values.api_key);
-    process.exitCode = 1;
+    process.exitCode = failure;
   } else if (process.env.FIXTURE_CLAUDE_CONFIGURE === "secure-storage") {
     console.error("Failed to save sensitive plugin options for brain@arc-labs to secure storage", values.api_key);
-    process.exitCode = 1;
+    process.exitCode = failure;
   } else if (process.env.FIXTURE_CLAUDE_CONFIGURE === "unsupported") {
     console.error("unknown option --values-stdin", values.api_key);
-    process.exitCode = 1;
+    process.exitCode = failure;
   } else if (args.includes("--json")) {
     const saved = process.env.FIXTURE_CLAUDE_CONFIGURE === "incomplete"
       ? ["brain_space"]
@@ -163,7 +197,7 @@ if (args[0] === "--version") {
   console.log(JSON.stringify({ pluginId: args[2], inputs: { ...values, api_key: "" }, configured: Object.keys(values) }));
 } else {
   console.error("unexpected fixture command", command);
-  process.exitCode = 1;
+  process.exitCode = failure;
 }
 `,
       { mode: 0o700 },
@@ -173,7 +207,7 @@ if (args[0] === "--version") {
     vi.stubEnv("FIXTURE_CLAUDE_MCP", "absent");
     vi.stubEnv("FIXTURE_CLAUDE_INSTALL", "");
     vi.stubEnv("FIXTURE_CLAUDE_MARKETPLACE", "");
-    marketplaces([{ name: "arc-labs", source: "directory", path: CHECKOUT }]);
+    marketplaces([{ name: MARKETPLACE, path: CHECKOUT, installLocation: CHECKOUT }]);
   });
 
   function marketplaces(entries: unknown): void {
@@ -187,7 +221,7 @@ if (args[0] === "--version") {
     rmSync(home, { recursive: true, force: true });
   });
 
-  function listing(records: unknown, code = 0): void {
+  function listing(records: unknown, code: number = EXIT_CODE.SUCCESS): void {
     writeFileSync(join(home, "listing.json"), JSON.stringify({ records, code }));
   }
 
@@ -214,8 +248,18 @@ if (args[0] === "--version") {
       .map((line) => JSON.parse(line));
   }
 
+  function nativeChanges(): string[] {
+    return invocations().flatMap(({ args }) => {
+      const command = args?.join(" ");
+      return command &&
+        [MARKETPLACE_UPDATE, INSTALL, REFRESH, SAVE_OPTIONS].includes(command)
+        ? [command]
+        : [];
+    });
+  }
+
   function claudeCode() {
-    const target = targetById("claude-code");
+    const target = targetById(NATIVE_CLIENT_ID.CLAUDE_CODE);
     if (!target) throw new Error("Claude Code target missing");
     return target;
   }
@@ -283,7 +327,7 @@ if (args[0] === "--version") {
     "configures the approved HTTP workspace using %s and updates it on reinstall",
     (pathField) => {
       listing([
-        { id: ID, scope: "project", installPath: "wrong-scope" },
+        { id: "project-plugin@elsewhere", scope: "project", installPath: "wrong-scope" },
         { id: "other@arc-labs", scope: "user", installPath: "wrong-id" },
         userPlugin(
           pathField === "readFromFolder"
@@ -305,19 +349,16 @@ if (args[0] === "--version") {
   );
 
   it("refreshes the marketplace and updates an installed plugin to its version", () => {
-    listing([userPlugin()]);
+    writeFileSync(manifestPath, JSON.stringify({ ...MANIFEST, version: PRIOR_VERSION }));
+    listing([{ ...userPlugin(), version: PRIOR_VERSION }]);
     vi.stubEnv("FIXTURE_CLAUDE_UPDATE", "updated");
     const outcome = install(claudeCode(), { ...http, space: SPACE }, false);
 
     expect(outcome.status).toBe("configured");
-    expect(outcome.detail).toContain("updated from 0.1.0 to 0.2.0");
-    const calls = invocations().flatMap(({ args }) => (args ? [args.join(" ")] : []));
-    const order = ["plugin install", "plugin marketplace update", "plugin update"].map(
-      (prefix) => calls.findIndex((call) => call.startsWith(prefix)),
+    expect(outcome.detail).toContain(
+      `updated from ${PRIOR_VERSION} to ${MANIFEST.version}`,
     );
-    expect(order.every((index) => index >= 0)).toBe(true);
-    expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(invocations()).toContainEqual({ refreshed: "arc-labs" });
+    expect(nativeChanges()).toEqual([MARKETPLACE_UPDATE, REFRESH, SAVE_OPTIONS]);
   });
 
   it("refuses to configure a plugin it could not update", () => {
@@ -347,6 +388,7 @@ if (args[0] === "--version") {
       detail: expect.stringContaining("could not install"),
     });
     expect(outcome.detail).not.toContain(KEY);
+    expect(nativeChanges()).toEqual([MARKETPLACE_UPDATE, INSTALL]);
     expect(invocations().some(({ values }) => values)).toBe(false);
   });
 
@@ -391,72 +433,88 @@ if (args[0] === "--version") {
       expect(JSON.stringify(outcome)).not.toContain(KEY);
       expect(invocations()).toContainEqual({ values: OPTIONS });
       expect(invocations().some(({ args }) => args?.join(" ").includes(KEY))).toBe(false);
-      expect(invocations().filter(({ args }) => args?.[1] === "install")).toHaveLength(1);
+      expect(nativeChanges()).toEqual([MARKETPLACE_UPDATE, REFRESH, SAVE_OPTIONS]);
     },
   );
 
   it.each([
-    "failed listing",
-    "non-array listing",
-    "wrong id",
-    "wrong scope",
-    "missing paths",
-    "missing manifest",
-    "invalid manifest",
-    "wrong option type",
-    "missing launcher binding",
-  ])("requires the update when capability evidence has %s", (failure) => {
-    listing([userPlugin()]);
-    switch (failure) {
-      case "failed listing":
-        listing([userPlugin()], 1);
-        break;
-      case "non-array listing":
-        listing({ installed: [userPlugin()] });
-        break;
-      case "wrong id":
-        listing([{ ...userPlugin(), id: "other@arc-labs" }]);
-        break;
-      case "wrong scope":
-        listing([{ ...userPlugin(), scope: "project" }]);
-        break;
-      case "missing paths":
-        listing([userPlugin({ installPath: "" })]);
-        break;
-      case "missing manifest":
-        rmSync(manifestPath);
-        break;
-      case "invalid manifest":
-        writeFileSync(manifestPath, "{");
-        break;
-      case "wrong option type":
-        writeFileSync(
-          manifestPath,
-          JSON.stringify({
-            ...MANIFEST,
-            userConfig: { ...MANIFEST.userConfig, brain_space: { type: "boolean" } },
-          }),
-        );
-        break;
-      case "missing launcher binding":
-        writeFileSync(manifestPath, JSON.stringify({ userConfig: MANIFEST.userConfig }));
-        break;
-    }
+    ["failed listing", "Could not read the Claude Code plugin list"],
+    ["non-array listing", "Could not read the Claude Code plugin list"],
+    ["wrong id", UNVERIFIED_PLUGIN],
+    ["wrong scope", "Could not identify one enabled user-scoped Brain plugin"],
+    ["missing paths", "Could not locate the active Brain plugin"],
+    ["missing manifest", "Could not read the active Brain plugin"],
+    ["invalid manifest", "Could not read the active Brain plugin"],
+    ["wrong option type", "Could not identify the active Brain plugin options"],
+    ["missing launcher binding", "Could not identify the active Brain plugin options"],
+  ])(
+    "refuses workspace options when capability evidence has %s",
+    (failure, diagnostic) => {
+      listing([userPlugin()]);
+      switch (failure) {
+        case "failed listing":
+          listing([userPlugin()], EXIT_CODE.FAILURE);
+          break;
+        case "non-array listing":
+          listing({ installed: [userPlugin()] });
+          break;
+        case "wrong id":
+          listing([{ ...userPlugin(), id: "other@arc-labs" }]);
+          vi.stubEnv("FIXTURE_CLAUDE_INSTALL", "missing-entry");
+          break;
+        case "wrong scope":
+          listing([{ ...userPlugin(), scope: "project" }]);
+          break;
+        case "missing paths":
+          listing([userPlugin({ installPath: "" })]);
+          break;
+        case "missing manifest":
+          rmSync(manifestPath);
+          break;
+        case "invalid manifest":
+          writeFileSync(manifestPath, "{");
+          break;
+        case "wrong option type":
+          writeFileSync(
+            manifestPath,
+            JSON.stringify({
+              ...MANIFEST,
+              userConfig: { ...MANIFEST.userConfig, brain_space: { type: "boolean" } },
+            }),
+          );
+          break;
+        case "missing launcher binding":
+          writeFileSync(
+            manifestPath,
+            JSON.stringify({ userConfig: MANIFEST.userConfig }),
+          );
+          break;
+      }
 
-    const outcome = install(claudeCode(), http, false);
-    expect(outcome.status).toBe("failed");
-    expect(outcome.detail).toContain(UPDATE);
-    expect(outcome.detail).toContain(`${CHECKOUT}/clients/claude-code`);
-    expect(invocations().some(({ values }) => values)).toBe(false);
-  });
+      const outcome = install(claudeCode(), http, false);
+      expect(outcome.status).toBe("failed");
+      expect(outcome.detail).toContain(diagnostic);
+      expect(nativeChanges()).toEqual(
+        failure === "wrong id" ? [MARKETPLACE_UPDATE, INSTALL] : [],
+      );
+      expect(invocations().some(({ values }) => values)).toBe(false);
+    },
+  );
 
   it("installs one Brain HTTP entry and leaves unrelated marketplaces on repeat connect", () => {
     const unrelated = { name: "unrelated", source: "directory", path: home };
     marketplaces([unrelated]);
-    listing([userPlugin()]);
     const target = claudeCode();
     expect(install(target, http, false).status).toBe("configured");
     expect(install(target, http, false).status).toBe("configured");
+    expect(nativeChanges()).toEqual([
+      MARKETPLACE_UPDATE,
+      INSTALL,
+      SAVE_OPTIONS,
+      MARKETPLACE_UPDATE,
+      REFRESH,
+      SAVE_OPTIONS,
+    ]);
     expect(invocations().filter((entry) => "added" in entry)).toEqual([
       { added: CHECKOUT },
     ]);
@@ -503,7 +561,6 @@ if (args[0] === "--version") {
     const elsewhere = join(home, "someone-else");
     mkdirSync(elsewhere);
     marketplaces([{ name: "arc-labs", source: "directory", path: elsewhere }]);
-    listing([userPlugin()]);
     const outcome = install(claudeCode(), http, false);
 
     expect(outcome.status).toBe("failed");
@@ -516,9 +573,7 @@ if (args[0] === "--version") {
   it.each(["secure-storage", "incomplete"])(
     "exits non-zero through the CLI when plugin option saving is %s",
     async (mode) => {
-      vi.stubEnv("FIXTURE_CLAUDE_FRESH_INSTALL", join(home, "installed"));
       vi.stubEnv("FIXTURE_CLAUDE_CONFIGURE", mode);
-      listing([userPlugin({ installPath: LOCAL_PLUGIN })]);
       vi.stubGlobal(
         "fetch",
         vi.fn(async (input: URL | string) => {
@@ -540,11 +595,11 @@ if (args[0] === "--version") {
 
       expect(
         await main(
-          ["connect", "--local", "--client", "claude-code", "--key-stdin"],
+          ["connect", "--local", "--client", NATIVE_CLIENT_ID.CLAUDE_CODE, "--key-stdin"],
           "0.2.0",
           Readable.from([KEY]),
         ),
-      ).toBe(1);
+      ).toBe(EXIT_CODE.FAILURE);
 
       const output = stderr.mock.calls.map(([line]) => String(line)).join("");
       expect(output).toMatch(/Claude Code.*could not save Brain plugin options/);
@@ -554,12 +609,9 @@ if (args[0] === "--version") {
   );
 
   it("reports an old plugin and still configures Cursor through connect", async () => {
-    vi.stubEnv("FIXTURE_CLAUDE_FRESH_INSTALL", join(home, "installed"));
-    listing([userPlugin({ installPath: LOCAL_PLUGIN })]);
-    vi.stubEnv("FIXTURE_CLAUDE_UPDATE", "old-plugin");
     writeFileSync(
       join(home, "refreshed-listing.json"),
-      JSON.stringify({ records: [userPlugin()], code: 0 }),
+      JSON.stringify({ records: [userPlugin()], code: EXIT_CODE.SUCCESS }),
     );
     writeFileSync(
       manifestPath,
@@ -571,6 +623,9 @@ if (args[0] === "--version") {
       "fetch",
       vi.fn(async (input: URL | string) => {
         const path = new URL(input).pathname;
+        if (path === "/v1/connect/config") {
+          return Response.json({ backend_url: BACKEND, mcp_url: MCP });
+        }
         if (path === sessionPath) {
           return Response.json(
             {
@@ -609,6 +664,15 @@ if (args[0] === "--version") {
         throw new Error(`Unexpected fixture request: ${path}`);
       }),
     );
+    expect(
+      await main(
+        ["connect", "--local", "--client", NATIVE_CLIENT_ID.CLAUDE_CODE, "--key-stdin"],
+        MANIFEST.version,
+        Readable.from([KEY]),
+      ),
+    ).toBe(EXIT_CODE.SUCCESS);
+    writeFileSync(logPath, "");
+    vi.stubEnv("FIXTURE_CLAUDE_UPDATE", "old-plugin");
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 
     expect(
@@ -616,23 +680,25 @@ if (args[0] === "--version") {
         backendUrl: BACKEND,
         mcpUrl: undefined,
         selfHost: false,
-        clients: ["claude-code", "cursor"],
+        clients: [NATIVE_CLIENT_ID.CLAUDE_CODE, "cursor"],
         dryRun: false,
         noBrowser: true,
         apiKey: undefined,
         namespace: undefined,
         machine: "fixture-machine",
       }),
-    ).toBe(1);
+    ).toBe(EXIT_CODE.FAILURE);
 
     expect(stderr.mock.calls.map(([line]) => String(line))).toEqual(
-      expect.arrayContaining([expect.stringMatching(`Claude Code.*${UPDATE}`)]),
+      expect.arrayContaining([
+        expect.stringMatching(`Claude Code.*${UNVERIFIED_PLUGIN}`),
+      ]),
     );
     const calls = invocations().flatMap(({ args }) => (args ? [args.join(" ")] : []));
     expect(calls).toContain("plugin list --json");
     expect(calls).toContain(`plugin configure ${ID} --json`);
     expect(calls.some((call) => call.includes("--values-stdin"))).toBe(false);
-    expect(calls).toContain("plugin marketplace update arc-labs");
+    expect(nativeChanges()).toEqual([MARKETPLACE_UPDATE, REFRESH]);
     expect(
       JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")),
     ).toMatchObject({

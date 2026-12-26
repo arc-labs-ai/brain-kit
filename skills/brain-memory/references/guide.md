@@ -32,8 +32,9 @@ brain-mcp/src/backend/index.ts:686 and brain-mcp/src/config/index.ts:96.)
 
 ## `recall`
 
-Before starting work, call with `{query}` for the topic and separately for
-standing conventions and commands. Use a short question. Optional fields are
+Follow the [work-start rule in the brain-memory skill](../SKILL.md#before-and-after-work).
+Call `recall` separately for each missing part. Use a short question as
+`query`. Optional fields are
 `max_results` (1–1000), `subject` (name in the question, not a filter),
 `speaker` (speaker filter), `include_graph`, `include_trace`,
 `detail: "brief" | "full"`, and `time_window` with optional

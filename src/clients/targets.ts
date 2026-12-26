@@ -26,6 +26,13 @@ import { join } from "node:path";
 import { codexHome } from "./codex-config.js";
 import type { ServerEntry } from "./json.js";
 
+export const NATIVE_CLIENT_ID = {
+  CLAUDE_CODE: "claude-code",
+  CODEX: "codex",
+} as const;
+
+export const DOCTOR_CLIENT_IDS = Object.freeze(Object.values(NATIVE_CLIENT_ID));
+
 /**
  * A **remote** MCP server — the normal case.
  *
@@ -340,7 +347,7 @@ export function targets(): ClientTarget[] {
   const support = appSupport();
   return [
     {
-      id: "claude-code",
+      id: NATIVE_CLIENT_ID.CLAUDE_CODE,
       label: "Claude Code",
       // The plugin, NOT `claude mcp add` — see the note at the top of this file.
       writer: { kind: "plugin", bin: "claude" },
@@ -353,7 +360,7 @@ export function targets(): ClientTarget[] {
       docs: "https://docs.claude.com/en/docs/claude-code/plugins",
     },
     {
-      id: "codex",
+      id: NATIVE_CLIENT_ID.CODEX,
       label: "Codex CLI",
       writer: { kind: "codex-toml", bin: "codex" },
       evidence: [codexHome(home)],

@@ -42,6 +42,7 @@ import {
   InstallOwnership,
   InstallOwnershipBusy,
   InstallRecoveryError,
+  NATIVE_STAGE,
   type NativeIntent,
   credentialIdentity,
   issuerOf,
@@ -63,6 +64,7 @@ import {
 } from "../connect/index.js";
 import { machineIdFor } from "../connect/machine-id.js";
 import { deploymentUrl, fetchFromCli, parseDeployment } from "../connect/session.js";
+import { EXIT_CODE, type ExitCode } from "../exit-code.js";
 import {
   type Mark,
   callout,
@@ -116,7 +118,7 @@ type BrowserHandoff = {
 };
 
 /** Run the command. Returns a process exit code. */
-export async function connect(options: ConnectOptions): Promise<number> {
+export async function connect(options: ConnectOptions): Promise<ExitCode> {
   heading(
     "brain connect",
     "Give the agents on this machine a memory they keep between sessions.",
@@ -129,7 +131,7 @@ export async function connect(options: ConnectOptions): Promise<number> {
   const chosen = resolveClients(options.clients);
   if (!Array.isArray(chosen)) {
     problem(chosen.what, chosen.remedy);
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
 
   // What this run is working with, stated up front. Someone about to authorise
@@ -151,7 +153,7 @@ export async function connect(options: ConnectOptions): Promise<number> {
       "No supported agent client found on this machine.",
       `Install one, or name it anyway: --client ${knownIds().join("|")}`,
     );
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
 
   let grant: VerifiedGrant | Preview;
@@ -165,7 +167,7 @@ export async function connect(options: ConnectOptions): Promise<number> {
         "--namespace requires a supplied key.",
         "Choose the workspace in the browser.",
       );
-      return 1;
+      return EXIT_CODE.FAILURE;
     }
     if (options.apiKey !== undefined) {
       const direct = await directGrant(options);
@@ -191,7 +193,7 @@ export async function connect(options: ConnectOptions): Promise<number> {
           "Could not verify the approved workspace.",
           "Check the workspace selection and run connect again.",
         );
-        return 1;
+        return EXIT_CODE.FAILURE;
       }
       grant = { ...approved, namespace: workspace.namespace, spaceId: workspace.spaceId };
       reportApps = browser.reportApps;
@@ -241,13 +243,13 @@ export async function connect(options: ConnectOptions): Promise<number> {
         "Another Brain installation operation is in progress.",
         "Wait for it to finish, then retry.",
       );
-      return 3;
+      return EXIT_CODE.OWNERSHIP_BUSY;
     }
     problem(
       "Could not complete the managed installation.",
       "Check ~/.brain and run connect again.",
     );
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
 }
 
@@ -257,7 +259,7 @@ async function configure(
   grant: VerifiedGrant | Preview,
   spec: ServerSpec,
   reportApps: BrowserHandoff["reportApps"] | undefined,
-): Promise<number> {
+): Promise<ExitCode> {
   let managed:
     | { ownership: InstallOwnership; namespace: string; spaceId: string }
     | undefined;
@@ -272,7 +274,7 @@ async function configure(
         "Could not save installation ownership.",
         "Check ~/.brain and run connect again.",
       );
-      return 1;
+      return EXIT_CODE.FAILURE;
     }
   }
   const ownership = managed?.ownership;
@@ -284,12 +286,10 @@ async function configure(
     const { ownership, namespace, spaceId } = managed;
     try {
       const location = serverLocation(target);
-      const recover = () =>
-        ownership.recover(target.id, location, (intent) =>
-          observeInstall(target, intent),
-        );
+      const observe = (intent: NativeIntent) => observeInstall(target, intent);
+      const recover = () => ownership.recover(target.id, location, observe);
       const { installation: previous, partial } = recover();
-      if (partial) {
+      if (partial && previous) {
         return {
           client: target,
           status: "failed",
@@ -297,10 +297,10 @@ async function configure(
             "An interrupted Claude install is available for cleanup. Run disconnect, then reconnect.",
         };
       }
-      const current = serverIdentity(target);
+      const current = serverIdentity(target, previous?.server);
       if (
         (previous && previous.location !== location) ||
-        (current !== undefined && current !== previous?.server)
+        (current !== undefined && current !== (partial?.server ?? previous?.server))
       ) {
         return {
           client: target,
@@ -324,21 +324,18 @@ async function configure(
       };
       let intended: NativeIntent | undefined;
       const checkpoint = (intent: NativeIntent) => {
-        if (!intended && intent.before !== (current ?? null)) {
+        if (
+          !intended &&
+          intent.before !== (current ?? null) &&
+          (intent.refreshOwner === undefined || intent.refreshOwner !== current)
+        ) {
           throw new InstallRecoveryError(
             intent.stage,
             "The native entry changed before installation.",
           );
         }
-        try {
-          ownership.begin(installation, intent);
-          intended = intent;
-        } catch {
-          throw new InstallRecoveryError(
-            intent.stage,
-            "Could not publish pending ownership.",
-          );
-        }
+        ownership.checkpoint(installation, intent, intended, partial, observe);
+        intended = intent;
       };
       let outcome: Outcome;
       if (target.writer.kind === "plugin") {
@@ -353,7 +350,7 @@ async function configure(
       if (outcome.status !== "configured") return outcome;
       if (!recover().completed) {
         throw new InstallRecoveryError(
-          intended?.stage ?? "native configuration",
+          intended?.stage ?? NATIVE_STAGE.CONFIGURATION,
           "Could not verify the configured server. Preserved the installation.",
         );
       }
@@ -488,7 +485,7 @@ async function configure(
 
   if (options.dryRun) {
     nextSteps("dry run", ["Nothing was written. Drop --dry-run to apply the above."]);
-    return 0;
+    return EXIT_CODE.SUCCESS;
   }
 
   if (reportApps) {
@@ -531,9 +528,9 @@ async function configure(
         ? "The rest are ready — the lines marked ✗ above say what went wrong."
         : "The lines marked ✗ above say what went wrong.",
     );
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
-  return 0;
+  return EXIT_CODE.SUCCESS;
 }
 
 /** An install outcome's mark. */
@@ -578,7 +575,7 @@ async function handoff(
   options: ConnectOptions,
   present: ClientTarget[],
   machineId: string,
-): Promise<BrowserHandoff | number> {
+): Promise<BrowserHandoff | typeof EXIT_CODE.FAILURE> {
   const client = new ConnectClient({ backendUrl: options.backendUrl });
 
   let session: Session;
@@ -644,25 +641,25 @@ async function handoff(
         "A credential for this request has already been collected.",
         "If that was not you, revoke the key in the dashboard. Otherwise run connect again.",
       );
-      return 1;
+      return EXIT_CODE.FAILURE;
     case "denied":
       problem(
         "Declined in the browser.",
         "No key was created and no app configuration changed.",
       );
-      return 1;
+      return EXIT_CODE.FAILURE;
     case "expired":
       problem(
         "That request expired before it was approved.",
         "Requests are good for a few minutes. Run connect again.",
       );
-      return 1;
+      return EXIT_CODE.FAILURE;
     default:
       problem(
         "The request could not be completed.",
         "Nothing was configured. Run connect again.",
       );
-      return 1;
+      return EXIT_CODE.FAILURE;
   }
 
   try {
@@ -714,14 +711,16 @@ export function specFor(
 }
 
 /** Resolve the workspace for a headless install from the supplied credential. */
-async function directGrant(options: ConnectOptions): Promise<VerifiedGrant | number> {
+async function directGrant(
+  options: ConnectOptions,
+): Promise<VerifiedGrant | typeof EXIT_CODE.FAILURE> {
   const apiKey = options.apiKey;
   if (!apiKey || !/^[!-~]+$/.test(apiKey)) {
     problem(
       "Invalid supplied key.",
       "Provide the key through --key-stdin or BRAIN_MCP_API_KEY.",
     );
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
   const announced = await deployment(options.backendUrl);
   const spinner = waiting("checking the key…");
@@ -733,35 +732,35 @@ async function directGrant(options: ConnectOptions): Promise<VerifiedGrant | num
       "That key was refused.",
       "The backend does not recognise it, or it has been revoked. Mint a replacement in the dashboard — nothing on this machine was changed.",
     );
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
   if (identity.kind === "unreachable") {
     problem(
       `Could not reach ${options.backendUrl} to check the key.`,
       `${identity.detail}. Check the backend and try again.`,
     );
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
   if (options.namespace !== undefined && options.namespace !== identity.namespace) {
     problem(
       "The supplied key belongs to a different namespace.",
       "Use a key for the intended workspace.",
     );
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
   if (!identity.space) {
     problem(
       "The supplied key resolved to no space.",
       "Use a space-scoped key or approve a workspace in the browser.",
     );
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
   if (!identity.spaceId) {
     problem(
       "The supplied key resolved to no immutable space ID.",
       "Check the issuing backend and try again.",
     );
-    return 1;
+    return EXIT_CODE.FAILURE;
   }
   return {
     apiKey,
@@ -889,7 +888,7 @@ function readString(body: unknown, field: string): string | undefined {
 }
 
 /** Print a failure and return the exit code. */
-function fail(err: unknown): number {
+function fail(err: unknown): typeof EXIT_CODE.FAILURE {
   const message = err instanceof Error ? err.message : String(err);
   // The remedy depends on what kind of failure it was, and the typed
   // discriminant is what makes that choosable rather than guessed from wording.
@@ -911,5 +910,5 @@ function fail(err: unknown): number {
   problem(message, remedy);
   say();
   say(`  ${dim("No app configuration changed.")}`);
-  return 1;
+  return EXIT_CODE.FAILURE;
 }

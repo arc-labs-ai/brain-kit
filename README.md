@@ -102,7 +102,7 @@ are invisible until something quietly fails:
 
 | Client | How it is configured |
 |---|---|
-| Claude Code | The **plugin**, which carries the server *and* the skills. The key goes in your OS keychain. |
+| Claude Code | The **plugin**, which configures an HTTP MCP endpoint and bundles the skills and hooks. The key goes in your OS keychain. |
 | Codex CLI | Updates the Brain entry in `config.toml` under `CODEX_HOME` (default `~/.codex`) with owner-only permissions. Hosted installs use static HTTP headers on Codex 0.47.0 and later. Older or unrecognized versions use stdio. It also writes a per-tool `approval_mode` (see [Codex approval](#codex-approval)). |
 | Cursor, Windsurf, Warp | `{ "url": …, "headers": { "Authorization": … } }` under `mcpServers`, written `0600`. |
 | Zed | The same shape, under **`context_servers`**. Its `settings.json` is JSONC and ships with a comment header, so it is edited as text, not reserialised. |
@@ -112,9 +112,8 @@ are invisible until something quietly fails:
 | Copilot CLI | `{ "type": "http", "url": …, "headers": …, "tools": ["*"] }`. `tools` names which tools are enabled; `*` is all of them. |
 | Claude Desktop | Runs the local `@brain-db/mcp` package over stdio using the grant's backend and credential. |
 
-A fixed approval writes the selected space to each configured app. For
-**One per project folder**, Claude Code's Brain launcher resolves the folder.
-Other apps have their fixed selector cleared and connect reports the limitation.
+Connect writes the selected space to each configured app. In Claude Code,
+the plugin uses that space for both MCP tools and session hooks.
 
 The CLI saves its machine UUID in `~/.brain/cli-config.json`. Browser sessions
 send this UUID alongside the display name shown during approval. The display
@@ -254,10 +253,11 @@ evaluates an active credential. Restart the affected clients after removal.
 |---|---|
 | `--backend <url>` | The Brain to connect to, e.g. `https://api.arc-labs.ai`. `connect` needs this or `--local` (or `BRAIN_MCP_BACKEND_URL`); there is no default |
 | `--local` | The local development stack: the same as `--backend http://127.0.0.1:8080` |
-| `--mcp-url <url>` | The MCP endpoint to point clients at. Unset means "whatever the deployment that issued the key hands out", which is the answer that cannot be wrong |
+| `--mcp-url <url>` | HTTP MCP endpoint for clients that use HTTP. Defaults to the endpoint issued by the backend |
+| `--self-host` | Launch a local stdio server for clients that support stdio. Claude Code requires an HTTP MCP endpoint and an approved space, so omit this flag when configuring it |
 | `--client <id>` | Select a client. Repeatable. Doctor supports only `claude-code` and `codex`. Connect and disconnect also accept `cursor`, `vscode`, `claude-desktop`, `windsurf`, `zed`, `cline`, `gemini-cli`, `copilot-cli` and `warp` |
 | `--key-stdin` | Skip the browser and use the key piped on stdin (`printf '%s' "$KEY" \| npx @brain-db/cli --key-stdin …`), or set `BRAIN_MCP_API_KEY` instead. For CI and headless machines — it asks the backend whose key it is, so a revoked one fails before anything on the machine is touched. A key is never an argument: argv lands in shell history and `ps` |
-| `--namespace <name>` | Connect with a supplied key and require its namespace to match. The issuing backend must be reachable |
+| `--namespace <name>` | Require a supplied key's namespace at its issuer to match this name. Connect refuses a mismatch before installing |
 | `--machine <name>` | What to call this machine on the approval screen (default: the computer's name, see above) |
 | `--no-browser` | Print the URL instead of opening one |
 | `--keep-skills` | `disconnect` only: retain separately managed skill directories and archives |
@@ -283,8 +283,8 @@ So the skills are the other half of the product, and they are organised by the
 | `brain-schema` | declaring the types a workspace uses, and what reads new writes | <!--tools:brain-schema-->7<!--/tools--> |
 | `brain-workspace` | which space this is, why a recall came back empty, provider keys, sessions, what a query did | <!--tools:brain-workspace-->16<!--/tools--> |
 
-A plain remember or recall reads no skill: the instruction block (below) and
-the tool descriptions carry it. Each description is narrowed to the unusual
+The installed instructions and tool descriptions give agents the plain remember
+and recall workflow. Each description is narrowed to the unusual
 work its skill covers, so only the names and descriptions load at startup —
 about **290 tokens** for all five. A `SKILL.md` is a short common path of
 under 1,600 characters; the detail sits in its `references/guide.md`, read only
@@ -335,10 +335,10 @@ confirm the connected workspace. The skills tell the agent:
 Connect writes a Brain block into the user-level instructions of clients
 that read one. Its workflow comes from the
 [brain-memory skill](skills/brain-memory/SKILL.md#before-and-after-work),
-which also supplies the Claude Code session-start guide. Recall the topic
-and project conventions before work, using successful context where it
-already covers either one. After work, remember one or two durable facts a
-future session needs and recall missed, without waiting to be asked.
+which also supplies the Claude Code session-start guide. Before work, use
+successful context for the part it covers and call `recall` separately for
+each missing part. After work, `remember` one or two durable facts a future
+session needs and recall missed, without waiting to be asked.
 
 | Client | File | |
 |---|---|---|
@@ -352,66 +352,42 @@ and is the only text connect writes in those files; `disconnect` removes it, and
 the file too when nothing else is left in it.
 
 
-The Claude Code plugin also ships hooks (`clients/claude-code/hooks/hooks.json`),
-so recall and storing happen without the agent deciding to do them. They call
-Brain's public HTTP API directly.
+The Claude Code plugin uses HTTP for its MCP tools. Its session hooks
+(`clients/claude-code/hooks/hooks.json`) call Brain's gateway directly.
 
 ### Configuration
 
+Connect sets the four required options from the verified connection.
+
 | plugin option | meaning |
 |---|---|
-| `api_key` | The Brain key `brain connect` mints. A **space** key keeps every session's memory in the space `brain_space` names. A **namespace** key with `space:create` and an empty `brain_space` gives each project its own space, created on first use |
-| `brain_url` | The one Brain the plugin talks to, e.g. `https://api.arc-labs.ai`, or `http://127.0.0.1:8080` for the local stack (`connect --local` writes that). Required, no default. The hooks call it directly, and the plugin's MCP server is brain-mcp on stdio, started by `hooks/brain/mcp-server.mjs` against the same URL, so tools and hooks cannot reach different Brains |
-| `brain_space` | The space the key is bound to. The hooks and the MCP launcher address it in every folder. `brain connect` writes this option. Empty or blank means per-folder routing, which only a namespace key can serve: a space key there is refused, and the session says to set this option |
-| `subject` | The user id every write and recall is filed under, so extraction can build entities about you. Empty means a hash of your git `user.email` (else of the OS user). The email itself is never sent |
+| `api_key` | The approved workspace credential, stored in Claude Code's secure storage. Both the MCP tools and the hooks use it |
+| `mcp_url` | HTTP MCP endpoint for agent tools, e.g. `http://127.0.0.1:8765/mcp` for the local stack |
+| `brain_url` | Gateway URL for the session hooks, e.g. `http://127.0.0.1:8080` for the local stack |
+| `brain_space` | Approved space sent as `X-Brain-Space` by the MCP tools and the hooks |
+| `subject` | Optional hook subject sent as `X-Brain-Subject`. A blank value uses a hash of your git `user.email` or, when unavailable, your OS user. For MCP writes, pass a stable `subject` to `remember` |
 
 ### Which space
 
-Every request names its space with `X-Brain-Space` and its user with
-`X-Brain-Subject`.
-
-**With a space key** (`brain_space` set, as `brain connect` installs it) a
-session addresses that one space, for project and personal memory alike, in
-every folder, and recall queries it once. A project whose `.brain/project` pins
-a different space cannot be served by that key: the session shows
-`Brain memory is off: … pins space "x", but the key reaches only space "y"`,
-the MCP server refuses to start with the same reason, and nothing is stored.
-`/brain-pin` pins the key's space.
-
-**With a namespace key** (`brain_space` empty) a session addresses two spaces:
-
-- **The project space**, from the working directory:
-  1. the nearest `.brain/project` file walking up, `{"space":"<slug>"}`. Commit
-     it to share the space with a team; a package or a work-tree root can pin
-     its own;
-  2. in a git repository (the innermost one containing the working directory;
-     a linked worktree counts as its main repository; a folder the repository
-     ignores does not belong to it): the space recorded for that repository in
-     `<plugin data>/projects.json`, else one derived from the `origin` remote
-     (`github.com_owner_repo`) or the root commit (`git-<hash>`), then
-     recorded, so a later remote rename keeps the space. The first session
-     offers once to pin it: `/brain-pin` writes `.brain/project`; nothing is
-     ever written into a repository unasked;
-  3. any other folder: a random space recorded for its path, created the first
-     time something is stored there.
-  Home, `/` and the system temp folders have no project space.
-- **The personal space**, `me-<hash of the subject>`, for preferences and
-  conventions that hold across projects.
-
-Recall queries both spaces in parallel and injects project memories first,
-then personal ones, deduplicated, within one budget. Each write goes to exactly
-one space.
+The plugin's HTTP MCP entry addresses the configured space from every folder.
+The hooks also use that space for project and personal memory and query it
+once per recall. If a project's `.brain/project` pins a different space, the
+hooks refuse memory operations in that project and report
+`Brain memory is off: … pins space "x", but the key reaches only space "y"`.
+The MCP entry still points to the configured space. Reconnect to the pinned
+space or remove the pin to resume hook memory. `/brain-pin` pins the
+configured space.
 
 | event | what happens |
 |---|---|
-| `SessionStart` | recalls the conventions (tooling, commands, project rules) and the standing facts (decisions, preferences, known traps) from both spaces, in parallel, and injects them, conventions first |
-| `UserPromptSubmit` | captures what the prompt asks to remember into its space, while recalling against the prompt from both spaces, and injects the top matches |
-| `Stop`, `PreCompact`, `SessionEnd` | queue a detached distiller that reads the new part of the transcript and stores its durable facts, each in the project or the personal space |
+| `SessionStart` | recalls project conventions and standing facts in the configured space and injects them, conventions first |
+| `UserPromptSubmit` | captures what the prompt asks to remember while recalling against it in the configured space and injects the top matches |
+| `Stop`, `PreCompact`, `SessionEnd` | queue a detached distiller that reads the new part of the transcript and stores its durable facts in the configured space when distillation is enabled |
 
-`SessionStart` gives Claude the workflow from the brain-memory skill, including
-when a recall attempt fails. Injected context can satisfy either part of pre-work recall
-when it covers that part. The guide also carries the skill's unprompted
-durable-write rule, including when `BRAIN_HOOKS_DISTILL=off`.
+`SessionStart` gives Claude the [canonical memory workflow](skills/brain-memory/SKILL.md#before-and-after-work),
+including when hook recall fails. Successful injected context satisfies the
+part it covers. The agent calls `recall` separately for each missing part and
+remembers durable facts without prompting in both distillation modes.
 
 The injected blocks are `Conventions from Brain …`, `Standing memory from
 Brain …` or `Relevant memory from Brain …` for the project and `Your
@@ -448,15 +424,12 @@ What the hooks guarantee:
 - **The distiller cannot re-trigger the hooks.** It runs with
   `BRAIN_HOOKS_CHILD=1` and `--settings {"disableAllHooks":true}`, and with no
   tools, MCP servers, CLAUDE.md or auto memory.
-- **A missing space is created by the gateway.** A namespace key with
-  `space:create` creates the named space on its first use. A space key never
-  needs to: its space exists when the key is minted.
 
 | variable | effect |
 |---|---|
 | `BRAIN_HOOKS=off` | turns every hook off |
 | `BRAIN_HOOKS_DEBUG=1` | writes each step to `hooks.log` |
-| `BRAIN_HOOKS_DISTILL=off` | keeps recall and explicit remembering, but turns off session distillation |
+| `BRAIN_HOOKS_DISTILL=off` | turns off session distillation. Hook recall, explicit capture and the canonical agent workflow still apply |
 | `BRAIN_HOOKS_MAX_TOKENS` | the injection cap (default `800`) |
 | `BRAIN_HOOKS_TIMEOUT_MS` | the HTTP deadline (default `2000`) |
 | `BRAIN_HOOKS_MIN_SCORE` | the lowest recall `similarity_score` that is injected (default `0.3`) |
@@ -480,31 +453,19 @@ The skills live once, in `skills/`, and reach both delivery paths from there:
 
 ```
 brain-kit/
-├── .claude-plugin/
-│   ├── plugin.json        "skills": "./skills/"   ← the Claude Code plugin
-│   └── marketplace.json   source: "."
-├── skills/                ← THE source of truth
-│   ├── brain-memory/{SKILL.md, references/}
-│   ├── brain-entities/SKILL.md
-│   └── …
-└── src/                   the CLI, which copies them to ~/.agents/skills
+├── .claude-plugin/marketplace.json       source: "./clients/claude-code"
+├── clients/claude-code/
+│   ├── .claude-plugin/plugin.json        skills: "./skills/"
+│   └── skills -> ../../skills
+├── skills/                                shared skill files
+└── src/                                   CLI installer
 ```
-
-**The repository root is the plugin.** That is what lets one `skills/` serve
-both: a plugin's `skills` path must start with `./` and cannot escape the
-plugin root, so the alternatives were a second copy under `plugins/brain/` or
-a symlink. There was a second copy, and the two were already identical with
-nothing keeping them that way — the same drift that has bitten this codebase
-in three other places.
-
-Adding another client later means another packaging manifest pointing at the
-same `skills/`, never another copy of the skills.
 
 ## What gets configured where
 
 | Client | MCP server | Skills | `disconnect` undoes it with |
 |---|---|---|---|
-| Claude Code | the **plugin** — carries the hooks, the skills, brain-mcp on stdio, and the key in your OS keychain; its one `brain_url` option is the backend this install connected to | bundled with the plugin | `claude plugin uninstall brain@arc-labs`, then the `arc-labs` marketplace once nothing else is installed from it |
+| Claude Code | the **plugin** configures HTTP MCP via `mcp_url`, the hook gateway via `brain_url`, and the shared credential and space via `api_key` and `brain_space` | bundled with the plugin | `claude plugin uninstall brain@arc-labs`, then the `arc-labs` marketplace once nothing else is installed from it |
 | Codex CLI | `$CODEX_HOME/config.toml` or `~/.codex/config.toml` | `~/.agents/skills` | `codex mcp remove brain` |
 | Cursor | `~/.cursor/mcp.json` | `~/.agents/skills` | the matching recorded `brain` entry |
 | VS Code | `…/Code/User/mcp.json`, under `servers` | `~/.copilot/skills` | the matching recorded `brain` entry |
@@ -532,12 +493,12 @@ build of one (`node dist/bin.js connect …`) installs it from that checkout
 instead, as a directory marketplace, so the CLI and the plugin come from the
 same tree whatever version it carries. The rule is the checkout's
 `.claude-plugin/marketplace.json`, which the published package does not ship.
-Switching between the two re-registers the `arc-labs` marketplace, which
-uninstalls the plugin and its options for a moment; connect installs and
-configures it again in the same run. A marketplace called `arc-labs` that is
-neither our repository nor a brain-kit checkout is never touched. When the
-installed plugin cannot take the granted space, connect names the missing
-`brain_space` option or binding and where it would come from.
+Connect reuses an `arc-labs` registration from the matching source. If the
+registration points at a different checkout or repository, or its source
+cannot be identified, Claude Code setup reports the conflict and preserves the
+registration. Resolve the conflict in Claude Code, then rerun connect. If the
+plugin lacks required workspace options or HTTP bindings, connect reports the
+missing configuration and its source.
 
 Claude Code uses the plugin's server. A separate user-scoped `brain` server
 can shadow it, so resolve a conflicting entry in the client before relying

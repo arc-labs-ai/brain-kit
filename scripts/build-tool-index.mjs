@@ -67,48 +67,10 @@ const TITLE = {
   query: "Query diagnostics",
 };
 
-/**
- * What brain-db does on a created space where the server's description says
- * nothing about it. A description carrying its own "Refused on a created
- * space" sentence uses that instead.
- */
-const GRAPH_REFUSAL =
-  "Refused on a created space, where the graph is written only by extraction, `create_entity` and `create_relation`.";
-const CLAIM_REFUSAL =
-  "Refused on a created space: correct a claim there by storing the corrected fact with `remember` or asserting it with `create_statement`.";
-
-const SPACE_NOTES = {
-  update_entity: GRAPH_REFUSAL,
-  rename_entity: GRAPH_REFUSAL,
-  merge_entities: GRAPH_REFUSAL,
-  unmerge_entity: GRAPH_REFUSAL,
-  delete_entity: GRAPH_REFUSAL,
-  supersede_relation: GRAPH_REFUSAL,
-  delete_relation: GRAPH_REFUSAL,
-  supersede_statement: CLAIM_REFUSAL,
-  delete_statement: CLAIM_REFUSAL,
-  retract_statement: CLAIM_REFUSAL,
-  encode_vector:
-    "Refused on a created space (`ENCODE_VECTOR_DIRECT is not supported on an exact space`).",
-  delete_session:
-    "Refused on a created space (`SESSION_DELETE is not supported on an exact space`).",
-  delete_space:
-    "Refused on a created space (`SPACE_DELETE is not supported on an exact space`); nothing is deleted.",
-  statement_history:
-    "On a created space a chain grows only where the server reports supersession.",
-  create_statement: "On a created space `evidence` must name 1-8 active memory ids.",
-  resolve_entity:
-    "On a created space `allow_create` is refused (`ENTITY_RESOLVE is not supported on an exact space`).",
-  reason: "On a created space it reads the namespace store, not the space.",
-  plan: "On a created space it reads the namespace store, not the space.",
-  materialize_directives:
-    "On a created space it reads the namespace store, not the space.",
-  list_spaces:
-    "Lists the namespace store's spaces, not the spaces created with `create_space`.",
-  trace_query: "On a created space it traces the namespace store, not the space.",
-};
-
-const REFUSAL = "Refused on a created space";
+const SAFEGUARDS = new Map([
+  ["resolve_entity", "allow_create"],
+  ["delete_space", "confirm_space_id"],
+]);
 
 /** Files carrying `<!--tools:KEY-->N<!--/tools-->` counts. */
 const COUNTED = ["README.md", "skills/brain-memory/references/guide.md"];
@@ -121,7 +83,7 @@ function fail(message) {
   process.exit(1);
 }
 
-/** Every tool one group file defines, as `{name, description, annotations}`. */
+/** The tools each group owns and their client approval annotations. */
 async function defined(domain) {
   const module = await import(pathToFileURL(join(toolsDir, `${domain}.js`)).href);
   const tools = Object.values(module)
@@ -132,14 +94,13 @@ async function defined(domain) {
     )
     .map((tool) => ({
       name: tool.name,
-      description: tool.description,
       annotations: tool.annotations ?? {},
     }));
   if (tools.length === 0) fail(`${domain}.js exports no tool definitions`);
   return tools;
 }
 
-/** The tool names the package's server registers on stdio or over HTTP. */
+/** The tools the package's server registers on stdio or over HTTP. */
 async function served(readsLocalEnvironment) {
   const { buildServer } = await import(
     pathToFileURL(join(pkgDir, "dist", "server", "index.js")).href
@@ -163,29 +124,24 @@ async function served(readsLocalEnvironment) {
   if (typeof registeredTools !== "object" || registeredTools === null) {
     fail("buildServer returned a server without _registeredTools");
   }
-  return new Set(Object.keys(registeredTools));
+  return new Map(Object.entries(registeredTools));
 }
 
-function firstSentence(text) {
-  return `${text.split(". ")[0].replace(/\.$/, "")}.`;
+function normalize(text) {
+  return text.replace(/\s+/g, " ").trim();
 }
 
-/** The server's own "Refused on a created space …" sentence, whole. */
-function refusalNote(text) {
-  const at = text.indexOf(REFUSAL);
-  if (at < 0) return "";
-  const rest = text.slice(at);
-  const end = /\.(\s|$)/.exec(rest);
-  return end ? rest.slice(0, end.index + 1) : rest;
-}
+function indexLine(name) {
+  const tool = stdio.get(name);
+  const text = normalize(tool.description);
+  const parameter = SAFEGUARDS.get(name);
+  if (parameter === undefined) return text;
 
-function indexLine(tool) {
-  if (tool.name === "create_space") return "Ensure the addressed space exists.";
-  const text = tool.description.replace(/\s+/g, " ").trim();
-  let line = firstSentence(text);
-  const note = refusalNote(text) || SPACE_NOTES[tool.name] || "";
-  if (note && !line.includes(note)) line = `${line} ${note}`;
-  return line;
+  const description = tool.inputSchema?.shape?.[parameter]?.description;
+  if (typeof description !== "string" || !normalize(description)) {
+    fail(`missing description for ${name}.${parameter}`);
+  }
+  return `${text} \`${parameter}\` — ${normalize(description)}`;
 }
 
 const files = readdirSync(toolsDir).filter((name) => name.endsWith(".js"));
@@ -197,7 +153,7 @@ const version = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).v
 
 const stdio = await served(true);
 const http = await served(false);
-const httpOnly = [...http].filter((name) => !stdio.has(name));
+const httpOnly = [...http.keys()].filter((name) => !stdio.has(name));
 if (httpOnly.length > 0) fail(`HTTP tools missing from stdio: ${httpOnly.join(", ")}`);
 
 const groups = [];
@@ -214,14 +170,8 @@ for (const { name } of all) {
   if (grouped.has(name)) fail(`multiple tool definitions for ${name}`);
   grouped.add(name);
 }
-const ungrouped = [...stdio].filter((name) => !grouped.has(name));
+const ungrouped = [...stdio.keys()].filter((name) => !grouped.has(name));
 if (ungrouped.length > 0) fail(`served tools in no group file: ${ungrouped.join(", ")}`);
-const unknown = Object.keys(SPACE_NOTES).filter(
-  (name) => !all.some((t) => t.name === name),
-);
-if (unknown.length > 0)
-  fail(`SPACE_NOTES names tools the server lacks: ${unknown.join(", ")}`);
-
 const counts = {
   stdio: all.length,
   http: all.filter((tool) => !tool.stdioOnly).length,
@@ -240,7 +190,6 @@ const index = [
   "registers. Do not hand-edit.",
   "",
   "Each entry links to the owning skill section for the exact call and recovery.",
-  "A note on a created space says what brain-db refuses or reads elsewhere there.",
   "",
   `**${counts.http} tools** on a hosted (HTTP) server. A local stdio server adds the`,
   `${counts["stdio-only"]} marked _stdio only_, ${counts.stdio} in all.`,
@@ -252,7 +201,9 @@ for (const group of groups) {
   for (const tool of group.tools) {
     const only = tool.stdioOnly ? " _stdio only._" : "";
     const guide = `../../${skill}/references/guide.md#${tool.name}`;
-    index.push(`- **\`${tool.name}\`** — ${indexLine(tool)} [Guide](${guide}).${only}`);
+    index.push(
+      `- **\`${tool.name}\`** — ${indexLine(tool.name)} [Guide](${guide}).${only}`,
+    );
   }
   index.push("");
 }

@@ -36,6 +36,17 @@ import {
 const SKILLS_DIR = join(import.meta.dirname, "..", "skills");
 const INDEX = join(SKILLS_DIR, "brain-memory/references/tool-index.md");
 
+it("defers to the memory workflow and calls recall for each missing part", () => {
+  const guide = readFileSync(
+    join(SKILLS_DIR, "brain-memory/references/guide.md"),
+    "utf8",
+  );
+  const recall = guide.split("## `recall`\n")[1]?.split("\n## ")[0];
+  expect(recall?.trimStart()).toMatch(
+    /^Follow the \[work-start rule in the brain-memory skill\]\(\.\.\/SKILL\.md#before-and-after-work\)\.\s+Call `recall` separately for each missing part\./,
+  );
+});
+
 it("ships the same workflow in the plugin and CLI guidance", () => {
   const path = "brain-memory/SKILL.md";
   const bundled = readFileSync(join(bundledSkillsDir(), path), "utf8");
@@ -169,6 +180,71 @@ describe("the tool index", () => {
   it("lists each tool exactly once", () => {
     const names = [...body().matchAll(/^- \*\*`([a-z_]+)`\*\*/gm)].map((m) => m[1]);
     expect(new Set(names).size).toBe(names.length);
+  });
+
+  it("mirrors registered descriptions and scope guidance", async () => {
+    const rows = new Map(
+      Array.from(
+        body().matchAll(/^- \*\*`([a-z_]+)`\*\* — (.+) \[Guide\]\(/gm),
+        ([, name, description]) => [name, description],
+      ),
+    );
+    const safeguards = new Map([
+      ["delete_space", "confirm_space_id"],
+      ["resolve_entity", "allow_create"],
+    ]);
+    const guidance = {
+      delete_space:
+        /Irreversibly erase the exact space.*forget permission.*Legal hold.*`confirm_space_id`.*`whoami`.*mismatched ID refuses deletion/,
+      delete_session:
+        /forget its memories in this space.*hard delete is refused under legal hold/,
+      update_entity: /in the selected space.*replaces existing attributes/,
+      delete_entity:
+        /Tombstone an entity in the selected space.*removing it from name resolution/,
+      supersede_relation: /Replace a relation in the selected space.*keep its history/,
+      delete_relation:
+        /Tombstone a relation in the selected space.*traversals stop following it/,
+      supersede_statement: /Replace a claim in the selected space.*keeping its history/,
+      delete_statement: /Tombstone a claim in the selected space.*keep the row for audit/,
+      retract_statement: /Retract a claim in the selected space.*resolve permission/,
+      statement_history: /supersession chain in the selected space.*Follow cursor/,
+      materialize_directives: /selected space's current textual preferences/,
+      plan: /facts in one existing space/,
+      reason: /evidence in one existing space/,
+      list_spaces: /Reads namespace data.*cross_shard_complete: false.*partial list/,
+      trace_query:
+        /refuses query tracing on an exact space.*`explain_query`.*`recall` with `include_trace`/,
+      encode_vector: /Refused on a created space.*without a space fail/,
+      create_statement: /selected space.*Cite 1-8 distinct active memories/,
+      get_entity:
+        /Read by id in the selected space.*merged id resolves to the surviving entity/,
+      resolve_entity:
+        /selected space.*canonical names take precedence.*ambiguous.*`allow_create`.*refused in an exact space, even on a match/,
+    };
+    for (const [name, pattern] of Object.entries(guidance)) {
+      expect(rows.get(name), name).toMatch(pattern);
+    }
+
+    const serverPath = "../node_modules/@brain-db/mcp/dist/server/index.js";
+    const { buildServer } = await import(serverPath);
+    const registered = buildServer({ nameClient() {} }, { readsLocalEnvironment: true })
+      ._registeredTools as Record<
+      string,
+      {
+        description: string;
+        inputSchema: { shape: Record<string, { description: string }> };
+      }
+    >;
+    const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+    expect(rows.size).toBe(Object.keys(registered).length);
+    for (const [name, tool] of Object.entries(registered)) {
+      const description = normalize(tool.description);
+      const parameter = safeguards.get(name);
+      const expected = parameter
+        ? `${description} \`${parameter}\` — ${normalize(tool.inputSchema.shape[parameter].description)}`
+        : description;
+      expect(rows.get(name), name).toBe(expected);
+    }
   });
 
   it("only sends the reader to skills that exist", () => {
