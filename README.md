@@ -369,7 +369,7 @@ bound to one. The skills tell the agent:
 - **Resolve before creating an entity.** Aliases are given only at
   `create_entity`; on a space entities cannot be merged, renamed or updated.
 - **What is refused, and what not to rely on.** `delete_session`,
-  `delete_space`, `encode_vector`, `recall` `scope: "namespace"`,
+  `delete_space`, `encode_vector`,
   `resolve_entity` `allow_create`, statement retract/void/resolve-conflict/
   retier, and entity, statement and relation edits are refused. The agent does
   not retry; it tells the user. `reason`, `plan`, `trace_query`,
