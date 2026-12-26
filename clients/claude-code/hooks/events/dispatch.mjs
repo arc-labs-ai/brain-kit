@@ -86,7 +86,7 @@ export async function runHook(event, arg, cfg, stdin, overrides = {}) {
         return "";
     }
   } catch (e) {
-    log.error("hook failed", { error: String(/** @type {Error} */ (e)?.message ?? e) });
+    log.error("hook failed", { error: String(/** @type {Error} */(e)?.message ?? e) });
     return "";
   }
 }

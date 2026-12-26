@@ -1,34 +1,45 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
-import { codexConfigPath } from "../clients/codex-config.js";
-import { KEY_PREFIX, MARKETPLACE, PLUGIN, SERVER_NAME } from "../clients/install.js";
-import { jsonFrom, run } from "../clients/run.js";
+import {
+  InstallOwnership,
+  artifactIdentity,
+  credentialIdentity,
+  identity,
+  optionalText,
+} from "../clients/install-ownership.js";
+import {
+  KEY_PREFIX,
+  SERVER_NAME,
+  activePluginFolder,
+  claudePluginSnapshot,
+  serverLocation,
+} from "../clients/install.js";
+import { BRAIN_INSTRUCTIONS, instructionsFile } from "../clients/instructions.js";
+import { available } from "../clients/run.js";
 import { bundledSkillsDir } from "../clients/skills.js";
-import { agentSkillsDir } from "../clients/targets.js";
+import { agentSkillsDir, targetById } from "../clients/targets.js";
 import { heading, item } from "../ui.js";
 import { type Rpc, probeWorkspace, record } from "./doctor-probe.js";
 
 export type DoctorOptions = {
   version: string;
-  backendUrl: string | undefined;
-  mcpUrl: string | undefined;
-  apiKey: string | undefined;
+  clients: string[];
 };
 
 type Transport =
   | { kind: "http"; url: string; headers: Record<string, string> }
   | { kind: "stdio"; command: string; args: string[]; env: NodeJS.ProcessEnv };
-
 type Installation = {
   transport: Transport;
   space: string;
   skills: string;
+  key: string;
+  server: string;
 };
-
-const pluginId = `${PLUGIN}@${MARKETPLACE}`;
 
 function text(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -42,87 +53,56 @@ function httpInstallation(
   url: string,
   headers: Record<string, string>,
   skills: string,
+  server: string,
 ): Installation {
   const endpoint = new URL(url);
   const space = headers["x-brain-space"];
+  const authorization = headers.authorization;
   check(
     (endpoint.protocol === "https:" || endpoint.protocol === "http:") &&
       !endpoint.username &&
       !endpoint.password &&
       space &&
-      headers.authorization?.startsWith(`Bearer ${KEY_PREFIX}`),
+      typeof authorization === "string" &&
+      authorization.startsWith(`Bearer ${KEY_PREFIX}`),
   );
-  return { transport: { kind: "http", url, headers }, space, skills };
+  return {
+    transport: { kind: "http", url, headers },
+    space,
+    skills,
+    key: authorization.slice("Bearer ".length),
+    server,
+  };
 }
 
-class ClaudeCredentialUnavailable extends Error {}
-
-function claudeInstallation(): Installation | undefined {
-  const listed = run("claude", ["plugin", "list", "--json"], { timeoutMs: 15_000 });
-  if (listed.missing) return undefined;
-  const plugins = jsonFrom(listed);
-  check(listed.code === 0 && Array.isArray(plugins));
-  const plugin = plugins
-    .map(record)
-    .find((entry) => entry.id === pluginId && entry.scope === "user");
-  if (!plugin) return undefined;
-  const folder = text(plugin.readFromFolder) || text(plugin.installPath);
-  const server = record(record(plugin.mcpServers)[SERVER_NAME]);
-  const headers = record(server.headers);
-  check(
-    plugin.enabled === true &&
-      folder &&
-      server.type === "http" &&
-      server.url === "${user_config.mcp_url}" &&
-      headers.Authorization === "Bearer ${user_config.api_key}" &&
-      headers["X-Brain-Space"] === "${user_config.brain_space}",
-  );
-
-  const options = run("claude", ["plugin", "configure", pluginId, "--json"], {
-    timeoutMs: 15_000,
-  });
-  const config = record(jsonFrom(options));
-  const inputs = record(config.inputs);
-  check(
-    options.code === 0 &&
-      config.pluginId === pluginId &&
-      Array.isArray(config.configured) &&
-      ["api_key", "brain_space", "mcp_url"].every((name) =>
-        (config.configured as unknown[]).includes(name),
-      ),
-  );
-  const key = process.env.CLAUDE_PLUGIN_OPTION_API_KEY;
-  if (
-    !key ||
-    process.env.CLAUDE_PLUGIN_OPTION_MCP_URL !== inputs.mcp_url ||
-    process.env.CLAUDE_PLUGIN_OPTION_BRAIN_SPACE !== inputs.brain_space
-  ) {
-    throw new ClaudeCredentialUnavailable();
-  }
+function claudeInstallation(bin: string, managed: boolean): Installation | undefined {
+  if (!managed && !available(bin)) return undefined;
+  const snapshot = claudePluginSnapshot(bin);
+  if (snapshot.kind === "absent") return undefined;
+  check(snapshot.kind === "active");
+  const folder = activePluginFolder(bin);
+  check(folder);
   return httpInstallation(
-    text(inputs.mcp_url),
+    snapshot.mcpUrl,
     {
-      authorization: `Bearer ${key}`,
-      "x-brain-space": text(inputs.brain_space),
+      authorization: `Bearer ${snapshot.key}`,
+      "x-brain-space": snapshot.space,
     },
     join(folder, "skills"),
+    snapshot.fingerprint,
   );
 }
 
-function codexInstallation(): Installation | undefined {
-  let source: string;
-  try {
-    source = readFileSync(codexConfigPath(), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
+function codexInstallation(path: string): Installation | undefined {
+  const source = optionalText(path);
+  if (source === undefined) return undefined;
   const config = record(getStaticTOMLValue(parseTOML(source)));
   const raw = record(config.mcp_servers)[SERVER_NAME];
   if (raw === undefined) return undefined;
   const entry = record(raw);
   check(entry.enabled !== false);
   const skills = agentSkillsDir();
+  const server = identity(entry);
   if (typeof entry.url === "string") {
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(record(entry.env_http_headers))) {
@@ -137,7 +117,7 @@ function codexInstallation(): Installation | undefined {
     if (typeof entry.bearer_token_env_var === "string") {
       headers.authorization = `Bearer ${process.env[entry.bearer_token_env_var] ?? ""}`;
     }
-    return httpInstallation(entry.url, headers, skills);
+    return httpInstallation(entry.url, headers, skills, server);
   }
 
   const { command, args = [] } = entry;
@@ -154,15 +134,17 @@ function codexInstallation(): Installation | undefined {
     env[name] = value;
   }
   const space = env.BRAIN_SPACE;
+  const key = env.BRAIN_MCP_API_KEY;
   check(
     typeof command === "string" &&
       command &&
       Array.isArray(args) &&
       args.every((arg): arg is string => typeof arg === "string") &&
-      env.BRAIN_MCP_API_KEY?.startsWith(KEY_PREFIX) &&
+      typeof key === "string" &&
+      key.startsWith(KEY_PREFIX) &&
       space,
   );
-  return { transport: { kind: "stdio", command, args, env }, space, skills };
+  return { transport: { kind: "stdio", command, args, env }, space, skills, key, server };
 }
 
 function rpcResult(message: unknown, id: number): Record<string, unknown> {
@@ -307,42 +289,90 @@ async function withStdio<T>(
   }
 }
 
-function verifySkills(path: string): void {
-  for (const skill of readdirSync(bundledSkillsDir(), { withFileTypes: true })) {
-    if (!skill.isDirectory()) continue;
-    const source = readFileSync(join(path, skill.name, "SKILL.md"), "utf8").replaceAll(
-      "\r\n",
-      "\n",
-    );
-    const frontmatter = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(source)?.[1] ?? "";
-    check(
-      frontmatter.split("\n").includes(`name: ${skill.name}`) &&
-        /^description:[ \t]*\S/m.test(frontmatter),
-    );
+function verifySkillFiles(shipped: string, installed: string): void {
+  for (const entry of readdirSync(shipped, { withFileTypes: true })) {
+    const source = join(shipped, entry.name);
+    const path = join(installed, entry.name);
+    if (entry.isDirectory()) verifySkillFiles(source, path);
+    else check(readFileSync(source).equals(readFileSync(path)));
   }
+}
+
+function verifySkills(path: string): void {
+  const shipped = bundledSkillsDir();
+  for (const skill of readdirSync(shipped, { withFileTypes: true })) {
+    if (skill.isDirectory()) {
+      verifySkillFiles(join(shipped, skill.name), join(path, skill.name));
+    }
+  }
+}
+
+function verifyCodexInstructions(): void {
+  const path = instructionsFile("codex");
+  const expected = createHash("sha256").update(BRAIN_INSTRUCTIONS).digest("hex");
+  check(path && artifactIdentity("instructions", path) === expected);
 }
 
 export async function doctor(options: DoctorOptions): Promise<number> {
   heading("brain doctor", "Checks installed Brain clients and runs a workspace probe.");
+  const supported = ["claude-code", "codex"];
+  const selected = new Set(options.clients);
+  if ([...selected].some((id) => !supported.includes(id))) {
+    item("fail", "doctor", "Choose claude-code or codex with --client.");
+    return 1;
+  }
+  let ownership: InstallOwnership;
+  try {
+    ownership = new InstallOwnership();
+  } catch {
+    item("fail", "doctor", "Managed installation ownership check failed");
+    return 1;
+  }
   let checked = 0;
   let failures = 0;
-  for (const [label, load] of [
-    ["Claude Code", claudeInstallation],
-    ["Codex", codexInstallation],
-  ] as const) {
+  for (const id of supported) {
+    if (selected.size && !selected.has(id)) continue;
+    const target = targetById(id);
+    check(target && target.writer.kind !== "json");
+    const label = target.label;
     let stage = "installed configuration or credential";
     try {
-      const installation = load();
+      const approved = ownership.get(id);
+      const location = serverLocation(target);
+      const installation =
+        target.writer.kind === "plugin"
+          ? claudeInstallation(target.writer.bin, approved !== undefined)
+          : codexInstallation(location);
       if (!installation) {
-        item("skip", label, "Brain is not installed");
+        if (selected.size || approved) {
+          failures++;
+          item("fail", label, "Brain is not installed");
+        } else {
+          item("skip", label, "Brain is not installed");
+        }
         continue;
       }
+      check(
+        approved &&
+          !approved.revoked &&
+          approved.location === location &&
+          approved.server === installation.server &&
+          approved.credential === credentialIdentity(approved.issuer, installation.key),
+      );
       checked++;
       stage = "native skills";
       verifySkills(installation.skills);
+      if (id === "codex") {
+        stage = "managed instructions";
+        verifyCodexInstructions();
+      }
       stage = "MCP transport";
-      const probe = (rpc: Rpc) =>
-        probeWorkspace(rpc, installation.space, options.version);
+      const scope = {
+        namespace: approved.namespace,
+        spaceId: approved.spaceId,
+        space: installation.space,
+      };
+      const probe = (rpc: Rpc) => probeWorkspace(rpc, scope, options.version);
       const failure =
         installation.transport.kind === "http"
           ? await probe(httpRpc(installation.transport))
@@ -356,15 +386,9 @@ export async function doctor(options: DoctorOptions): Promise<number> {
         label,
         "Workspace identity, MCP tools, skills, write, recall and cleanup verified",
       );
-    } catch (error) {
+    } catch {
       failures++;
-      item(
-        "fail",
-        label,
-        error instanceof ClaudeCredentialUnavailable
-          ? "Installed credential is only available inside the Brain plugin hook context"
-          : `${stage} check failed`,
-      );
+      item("fail", label, `${stage} check failed`);
     }
   }
   if (checked === 0 && failures === 0)

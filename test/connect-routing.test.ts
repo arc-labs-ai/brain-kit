@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -46,6 +53,8 @@ const OPTIONS: ConnectOptions = {
   namespace: undefined,
   machine: "fixture machine",
 };
+const SPACE_ID = "018f23b9-5b80-7000-8000-000000000001";
+const OTHER_SPACE_ID = "018f23b9-5b80-7000-8000-000000000002";
 const API_KEY = "brain_fixture_routing_key";
 const BACKEND_URL = "https://api.example.test";
 const MCP_URL = "https://mcp.example.test/mcp";
@@ -65,6 +74,7 @@ function browserGrant(
   claim: Record<string, unknown> = {},
   status = "approved",
   clients = OPTIONS.clients,
+  workspace: Record<string, unknown> = {},
 ) {
   const fetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
     const path = new URL(input).pathname;
@@ -84,6 +94,15 @@ function browserGrant(
         });
       case `${SESSION}/claim`:
         return Response.json({ ...GRANT, ...claim });
+      case "/v1/whoami":
+        expect(new URL(input).origin).toBe(OPTIONS.backendUrl);
+        expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${API_KEY}`);
+        return Response.json({
+          namespace: "fixture",
+          space: "approved",
+          space_id: SPACE_ID,
+          ...workspace,
+        });
       case SESSION:
         return new Response(null, { status: 204 });
       default:
@@ -105,7 +124,7 @@ function directIdentity(
         return Response.json(config);
       case "/v1/whoami":
         expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${API_KEY}`);
-        return Response.json({ namespace: "fixture", ...identity });
+        return Response.json({ namespace: "fixture", space_id: SPACE_ID, ...identity });
       default:
         throw new Error(`Unexpected fixture request: ${path}`);
     }
@@ -147,19 +166,55 @@ describe("connect app routing", () => {
   let home: string;
   let output: string;
 
+  function ownershipPath() {
+    return join(home, ".brain", "install-ownership.json");
+  }
+
+  function expectRecordedWorkspace(origin: "handoff" | "supplied", spaceId = SPACE_ID) {
+    expect(JSON.parse(readFileSync(ownershipPath(), "utf8"))).toEqual(
+      OPTIONS.clients.map((client) =>
+        expect.objectContaining({
+          client,
+          namespace: "fixture",
+          spaceId,
+          origin,
+        }),
+      ),
+    );
+  }
+
   beforeEach(() => {
-    const installed = new Map<string, string>();
+    let pluginFingerprint: string | undefined;
+    const nativeIdentity = installers.serverIdentity;
+    const nativeObservation = installers.observeInstall;
     vi.spyOn(installers, "serverIdentity").mockImplementation((client) =>
-      installed.get(client.id),
+      client.writer.kind === "plugin" ? pluginFingerprint : nativeIdentity(client),
+    );
+    vi.spyOn(installers, "observeInstall").mockImplementation((client, intent) =>
+      client.writer.kind === "plugin"
+        ? { server: pluginFingerprint ?? null }
+        : nativeObservation(client, intent),
     );
     vi.mocked(installForConnect)
       .mockReset()
-      .mockImplementation((client, spec) => {
-        installed.set(client.id, identity(spec));
+      .mockImplementation((client, spec, dryRun, checkpoint) => {
+        if (client.writer.kind !== "plugin" || dryRun) {
+          return installers.installForConnect(client, spec, dryRun, checkpoint);
+        }
+        const next = identity(spec);
+        if (!checkpoint) throw new Error("Missing Claude install checkpoint");
+        checkpoint({
+          stage: "Claude workspace options",
+          before: pluginFingerprint ?? null,
+          after: next,
+          bootstrap: null,
+          marketplace: null,
+        });
+        pluginFingerprint = next;
         return { client, status: "configured", detail: "fixture installed" };
       });
-    vi.mocked(installSkills).mockReset();
-    vi.mocked(installInstructions).mockReset();
+    vi.mocked(installSkills).mockClear();
+    vi.mocked(installInstructions).mockClear();
     home = mkdtempSync(join(tmpdir(), "connect-routing-"));
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
@@ -168,6 +223,21 @@ describe("connect app routing", () => {
     vi.stubEnv("COPILOT_HOME", join(home, ".copilot"));
     vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
     vi.stubEnv("APPDATA", join(home, "AppData"));
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "codex"),
+      '#!/bin/sh\n[ "$1" = --version ] || exit 1\necho "codex-cli 0.100.0"\n',
+      {
+        mode: 0o700,
+      },
+    );
+    writeFileSync(
+      join(bin, "claude"),
+      '#!/bin/sh\n[ "$1" = --version ] || exit 1\necho "fixture Claude Code"\n',
+      { mode: 0o700 },
+    );
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
     output = "";
     vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
       output += stripVTControlCharacters(String(chunk));
@@ -219,13 +289,18 @@ describe("connect app routing", () => {
     browserGrant();
     for (let run = 0; run < 2; run++) expect(await connect(OPTIONS)).toBe(0);
     expectRoute(remoteRoute("approved"), 2);
+    expectRecordedWorkspace("handoff");
     expect(output).toContain("fixture / approved");
     expect(output).not.toContain(API_KEY);
 
     vi.mocked(installForConnect).mockClear();
-    browserGrant({ space: "other" });
+    browserGrant({ space: "other" }, "approved", OPTIONS.clients, {
+      space: "other",
+      space_id: OTHER_SPACE_ID,
+    });
     expect(await connect(OPTIONS)).toBe(0);
     expectRoute(remoteRoute("other"));
+    expectRecordedWorkspace("handoff", OTHER_SPACE_ID);
   });
 
   it.each([false, true])(
@@ -259,8 +334,54 @@ describe("connect app routing", () => {
         "/v1/whoami",
       ]);
       expectRoute(remoteRoute(space.trim()));
+      expectRecordedWorkspace("supplied");
     },
   );
+
+  it("preserves an approved ID selector when the issuer also names a slug", async () => {
+    browserGrant({ space: SPACE_ID }, "approved", OPTIONS.clients, { space: "approved" });
+    expect(await connect(OPTIONS)).toBe(0);
+    expectRoute(remoteRoute(SPACE_ID));
+    expectRecordedWorkspace("handoff");
+  });
+
+  it.each([
+    ["missing immutable ID", { space_id: undefined }],
+    ["wrong namespace", { namespace: "other" }],
+    ["wrong space", { space: "other" }],
+  ])("refuses a handoff with %s before client mutation", async (_label, workspace) => {
+    const fetch = browserGrant({}, "approved", OPTIONS.clients, workspace);
+    expect(await connect(OPTIONS)).toBe(1);
+    expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      BEGIN,
+      `${SESSION}/stream`,
+      `${SESSION}/claim`,
+      "/v1/whoami",
+    ]);
+    expect(output).toContain("Could not verify the approved workspace.");
+    expectNoInstall();
+    expect(existsSync(ownershipPath())).toBe(false);
+  });
+
+  it("refuses a supplied key without an immutable ID before client mutation", async () => {
+    directIdentity({ space: "approved", space_id: undefined });
+    expect(await connect({ ...OPTIONS, apiKey: API_KEY })).toBe(1);
+    expect(output).toContain("resolved to no immutable space ID");
+    expectNoInstall();
+    expect(existsSync(join(home, ".brain"))).toBe(false);
+  });
+
+  it("validates a supplied key on dry-run without writing ownership or machine identity", async () => {
+    const fetch = directIdentity({ space: "approved" });
+    expect(await connect({ ...OPTIONS, apiKey: API_KEY, dryRun: true })).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(installForConnect).toHaveBeenCalledWith(
+      expect.anything(),
+      remoteRoute("approved"),
+      true,
+    );
+    expect(existsSync(join(home, ".brain"))).toBe(false);
+  });
 
   it("refuses a supplied key with a mismatched namespace", async () => {
     const fetch = directIdentity({ space: "approved" });
@@ -298,12 +419,30 @@ describe("connect app routing", () => {
     expect(await connect(OPTIONS)).toBe(1);
     expectRoute(remoteRoute("approved"));
     expect(output).toContain("1 of 2 clients could not be configured.");
+    expect(JSON.parse(readFileSync(ownershipPath(), "utf8"))).toEqual([
+      expect.objectContaining({ client: "codex", spaceId: SPACE_ID }),
+    ]);
+  });
+
+  it("fails connect when Codex readback differs from the planned server", async () => {
+    vi.mocked(installForConnect).mockImplementation((client, spec, dryRun) => {
+      if (spec.transport !== "http") throw new Error("Expected an HTTP fixture route");
+      return installers.installForConnect(client, { ...spec, space: "other" }, dryRun);
+    });
+    browserGrant({}, "approved", ["codex"]);
+    expect(await connect({ ...OPTIONS, clients: ["codex"] })).toBe(1);
+    expect(output).toContain("The native entry changed. Preserved the installation.");
+    expect(JSON.parse(readFileSync(ownershipPath(), "utf8"))).toEqual([]);
+    expect(readFileSync(join(home, ".codex", "config.toml"), "utf8")).toMatch(
+      /X-Brain-Space.*= "other"/,
+    );
   });
 
   it.each(["skills", "instructions"])(
     "fails the CLI for blocked Codex %s and keeps VS Code installed",
     async (piece) => {
       vi.mocked(installers.serverIdentity).mockRestore();
+      vi.mocked(installers.observeInstall).mockRestore();
       const clients = await vi.importActual<typeof import("../src/clients/index.js")>(
         "../src/clients/index.js",
       );
@@ -311,12 +450,6 @@ describe("connect app routing", () => {
       vi.mocked(installSkills).mockImplementation(clients.installSkills);
       vi.mocked(installInstructions).mockImplementation(clients.installInstructions);
 
-      const bin = join(home, "bin");
-      mkdirSync(bin);
-      writeFileSync(join(bin, "codex"), '#!/bin/sh\necho "codex-cli 0.100.0"\n', {
-        mode: 0o700,
-      });
-      vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
       vi.stubEnv("BRAIN_MCP_API_KEY", undefined);
       if (piece === "skills") {
         mkdirSync(join(home, ".agents"));

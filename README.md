@@ -14,6 +14,11 @@ setting up its MCP connection, installing the Claude Code plugin, and dropping
 in the skills that tell an agent *when* memory is worth writing. No key is copied
 by hand, and no app configuration is written until a credential is in hand.
 
+Pick an existing workspace in the browser. If it is missing, create it in the
+dashboard first, then run `brain connect` and select it. To switch namespaces
+or spaces, reconnect and pick the intended workspace. A supplied key must
+resolve to the intended space on the issuing backend.
+
 Apps configured for remote HTTP connect directly to Brain's hosted MCP server.
 Apps configured for stdio launch the MCP server locally.
 
@@ -177,125 +182,71 @@ started no CLI has nothing to type.
 ## Is it actually working?
 
 ```bash
-npx @brain-db/cli doctor
+npx @brain-db/cli doctor --client claude-code
+npx @brain-db/cli doctor --client codex
 ```
 
-`doctor` does not read config files and tell you they look right. It takes the
-endpoint and key out of a real client's config, **completes an MCP handshake
-against them, and counts the tools that come back**:
+Run either command on its own, repeat `--client` to check both, or omit it to
+check both supported profiles and skip profiles with no Brain install or
+ownership record. An explicitly selected missing profile fails, as does a run
+with no managed installation to check. Doctor uses the installed settings.
 
-```
-  brain doctor
-  Reads what is configured, then actually calls it. The two are not the same thing.
+Doctor matches the active MCP route and credential against the ownership
+record. Claude Code's proof comes from the active native plugin options.
+Doctor checks the shipped skill files for each client and the Brain block in
+Codex's effective user instructions. It initializes MCP, lists the tools and
+requires `whoami`, `remember`, `recall` and `forget`. Before writing, it calls
+`whoami` and checks the approved namespace, immutable space ID and configured
+space selector.
 
-  clients
-    ✓ Claude Code        plugin brain@arc-labs
-    ✓ Codex CLI          `codex mcp list`
-    – Cursor             not installed on this machine
-    ✓ VS Code            …/Code/User/mcp.json
+In that workspace, doctor writes a temporary memory and checks that recall
+returns the exact receipt ID and content. Once it has a write receipt, it
+attempts hard forget for that ID even if recall fails. A recall deadline or
+unconfirmed cleanup fails the check. Output omits the credential and probe
+content. With both clients passing, the status lines are:
 
-  skills
-    ✓ Codex CLI          brain-memory, … in ~/.agents/skills
-    ! VS Code            nothing in ~/.copilot/skills — tools without the
-                         knowledge of when to use them
-
-  server
-    ✓ handshake          brain-mcp 0.4.3 answered with 55 tools — https://mcp.arc-labs.ai/mcp
-
-  verdict
-    Working. Every client on this machine is set up.
+```text
+✓ Claude Code  Workspace identity, MCP tools, skills, write, recall and cleanup verified
+✓ Codex CLI    Workspace identity, MCP tools, skills, write, recall and cleanup verified
 ```
 
-When it fails it says which half failed, because the remedies are different:
-
-```
-    ✗ handshake   the key was rejected (401) — it may have been revoked; run brain connect again
-    ✗ handshake   no MCP server at that URL (404) — check the endpoint path
-    ✗ handshake   could not reach it: nothing is listening there
-```
-
-That is not belt-and-braces. Three real bugs shipped here and **not one was
-visible in any configuration file**:
-
-1. Every client was configured to run the server **locally** over stdio, when
-   Brain hosts one. Every config was valid, every install reported success —
-   and each user paid a cold `npx` (~1.3s) to start whatever build their own
-   machine last fetched.
-2. The server's entrypoint guard compared `import.meta.url` against
-   `` file://${process.argv[1]} ``, which never matches when npm installs the
-   bin as a **symlink**. The process started, matched nothing, ran no server,
-   and exited **0**. Clients reported a closed connection; every install step
-   had reported success.
-3. A user-scoped MCP server **shadows a plugin's server of the same name**.
-   Installing both left the plugin enabled, its skill loading, its key unused
-   in the keychain — and a different server answering.
-
-Reading the configuration would have told you everything was fine in both
-cases. Running it is the only thing that finds them.
+A failed stage exits nonzero. The failing profile stops before any probe write
+if the configuration, credential, skills, instructions, MCP initialization,
+tool list or workspace identity check fails. Check the selected profile and
+reconnect to the intended workspace if its connection is wrong. For example, a wrong space reports `workspace identity check failed`. If recall
+or cleanup fails, the status names that stage. A cleanup failure means erasure of
+the temporary memory is unconfirmed.
 
 ## Taking it off again
 
 ```bash
-npx @brain-db/cli disconnect
+npx @brain-db/cli disconnect --client claude-code
+npx @brain-db/cli disconnect --client codex
 ```
 
-`connect` writes to six places: an MCP server in three JSON configs, an entry
-in Codex's TOML, a Claude Code plugin with your key in the OS keychain, and a
-directory of skills under `~/.agents/skills`. Nobody finds all six by hand, and
-the two least likely to be found are the two that matter — the key, and the
-skills, which live in a shared directory that has nothing to do with Brain.
+Omit `--client` to remove all recorded installations, or repeat it to select
+several. Add `--dry-run` to preview the changes. Disconnect checks each recorded
+installation against what the client currently uses, including active Claude
+Code plugin options. A missing ownership record, changed location or changed
+MCP entry leaves the installation in place. If Claude's active options cannot
+be verified, disconnect reports the failure and preserves the installation.
 
-```
-  brain disconnect
-  Remove Brain from this machine — the servers, the plugin and the skills.
+Disconnect revokes a handoff-issued credential through its recorded issuer
+only when the active credential matches the ownership record and no other
+client appears to use it. Supplied keys, shared keys, keys whose ownership or
+sharing cannot be established, and keys retained with `--keep-key` are
+preserved. A failed revocation leaves that installation available for retry.
+If the MCP entry changes during revocation, removal stops and the recorded
+acknowledgement allows a retry without revoking again.
 
-  server     "brain"
-  clients    Claude Code, Codex CLI, Cursor
-
-  backend    https://api.arc-labs.ai
-    ✓ key                    brain_abc12… (not shown) revoked
-
-  removed
-    ✓ Claude Code            plugin brain@arc-labs removed
-    ✓ Codex CLI              via `codex mcp remove`
-    ! Cursor                 the "brain" server in ~/.cursor/mcp.json is not one of ours — left alone
-    ✓ skill: brain-memory    removed ~/.agents/skills/brain-memory
-
-  next
-    Restart Claude Code and Codex CLI.
-
-    This machine's API key is revoked; it no longer works anywhere.
-```
-
-**It revokes this machine's key first.** The key found in the clients' configs
-(or the key from `--key-stdin` or `BRAIN_MCP_API_KEY`) revokes itself through `DELETE /v1/connect/keys/self` on the Brain
-named by `--backend`, `--local`, `BRAIN_MCP_BACKEND_URL` or a local server entry;
-a remote entry names only the MCP endpoint, so it needs one of the first three.
-Keys are read from the JSON clients' bearer header or env, Codex's
-`http_headers`, `bearer_token` or `env`, and any environment variable a config
-names for the key. Claude Code keeps its key in the OS keychain, which
-`disconnect` cannot read: when that is the only key, it refuses until the key is
-piped in or `--keep-key` is given, rather than leave a working key behind. Nothing
-local is removed until the server has acknowledged it, so a failed revocation
-leaves everything in place and the command can simply be run again. A key that
-connect did not issue to this machine, such as one from the dashboard, is
-refused and must be revoked in the dashboard; `--keep-key` then removes the
-local configuration and leaves the key working.
-
-**It removes only what it can show it wrote.** Each config belongs to you and
-holds your other servers, so every removal is gated on evidence: a Brain key on
-the server entry, our marker file beside the skill, our own repository on the
-marketplace. Anything unproven is reported and left where it is — a
-`disconnect` that deletes somebody's unrelated `brain` server is worse than one
-that leaves ours behind, because the second is visible and the first is not.
-
-It does not delete the `.brain-backup` copies. Those are your own config from
-before Brain touched it, and deleting them is the one step here that cannot be
-undone. They are named instead.
-
-Add `--dry-run` to see the list without changing anything, `--client <id>` to
-clean up one client, or `--keep-skills` to take the servers out and leave the
-shared skills for whatever else reads them.
+Disconnect removes matching managed entries and artifacts, retaining shared
+artifacts while another managed install owns them. It preserves changed
+artifacts and `.brain-backup` copies. `--keep-skills` retains installed skill
+directories and archives managed separately from the Claude Code plugin.
+Successful server removal reports `plugin brain@arc-labs removed` for Claude
+Code and via `codex mcp remove` for Codex CLI. The credential status reports
+`Handoff credential revoked.` or `Credential preserved.` when disconnect
+evaluates an active credential. Restart the affected clients after removal.
 
 ## Options
 
@@ -304,14 +255,14 @@ shared skills for whatever else reads them.
 | `--backend <url>` | The Brain to connect to, e.g. `https://api.arc-labs.ai`. `connect` needs this or `--local` (or `BRAIN_MCP_BACKEND_URL`); there is no default |
 | `--local` | The local development stack: the same as `--backend http://127.0.0.1:8080` |
 | `--mcp-url <url>` | The MCP endpoint to point clients at. Unset means "whatever the deployment that issued the key hands out", which is the answer that cannot be wrong |
-| `--client <id>` | Only this client: `claude-code`, `codex`, `cursor`, `vscode`, `claude-desktop`, `windsurf`, `zed`, `cline`, `gemini-cli`, `copilot-cli`, `warp`. Repeatable, and it configures the client whether or not it was detected |
+| `--client <id>` | Select a client. Repeatable. Doctor supports only `claude-code` and `codex`. Connect and disconnect also accept `cursor`, `vscode`, `claude-desktop`, `windsurf`, `zed`, `cline`, `gemini-cli`, `copilot-cli` and `warp` |
 | `--key-stdin` | Skip the browser and use the key piped on stdin (`printf '%s' "$KEY" \| npx @brain-db/cli --key-stdin …`), or set `BRAIN_MCP_API_KEY` instead. For CI and headless machines — it asks the backend whose key it is, so a revoked one fails before anything on the machine is touched. A key is never an argument: argv lands in shell history and `ps` |
-| `--namespace <name>` | Label the install with this namespace instead of asking. For a machine that cannot reach the backend at all |
+| `--namespace <name>` | Connect with a supplied key and require its namespace to match. The issuing backend must be reachable |
 | `--machine <name>` | What to call this machine on the approval screen (default: the computer's name, see above) |
 | `--no-browser` | Print the URL instead of opening one |
-| `--keep-skills` | `disconnect` only: leave `~/.agents/skills` alone |
-| `--keep-key` | `disconnect` only: leave this machine's key working instead of revoking it first |
-| `--dry-run` | Say what would change and write nothing. `connect` opens no approval request and waits for nothing |
+| `--keep-skills` | `disconnect` only: retain separately managed skill directories and archives |
+| `--keep-key` | `disconnect` only: preserve even an owned, unshared handoff credential |
+| `--dry-run` | Connect or disconnect only. Preview changes without writing them. Connect opens no approval request |
 
 ## The skills
 
@@ -354,9 +305,10 @@ silent.
 
 ### What the skills teach about spaces
 
-Each project's memory lives in its own space. A namespace key names the space
-per request with `X-Brain-Space` and creates it on first use; a space key is
-bound to one. The skills tell the agent:
+Each project's memory lives in its own space. A space key is bound to one
+space. A namespace key needs an explicit selector in the MCP configuration
+(`X-Brain-Space` for HTTP or `BRAIN_SPACE` for stdio). Run `whoami({})` to
+confirm the connected workspace. The skills tell the agent:
 
 - **Always pass `subject`** on `remember`, the same stable value for one
   user. Without it a write keeps its text and no entities, statements or
@@ -368,48 +320,25 @@ bound to one. The skills tell the agent:
 - **`create_statement` and `create_relation` cite 1–8 evidence memory ids.**
 - **Resolve before creating an entity.** Aliases are given only at
   `create_entity`; on a space entities cannot be merged, renamed or updated.
-- **What is refused, and what not to rely on.** `delete_session`,
-  `delete_space`, `encode_vector`,
-  `resolve_entity` `allow_create`, statement retract/void/resolve-conflict/
-  retier, and entity, statement and relation edits are refused. The agent does
-  not retry; it tells the user. `reason`, `plan`, `trace_query`,
-  `materialize_directives` and `list_spaces` read the namespace store, so the
-  agent does not rely on them for a space.
+- **Provision and inspect the connected space.** `create_space({})` ensures the
+  configured space exists. `list_spaces` reads the key-visible namespace
+  registry, which can omit spaces. Use `whoami` to check the active workspace.
+- **Confirm whole-space erasure.** Resolve the exact `space_id` with `whoami`
+  and get the user's confirmation of that ID and irreversible erasure before
+  calling `delete_space({"confirm_space_id":"<confirmed space_id>"})`. On an
+  unconfirmed outcome, check state before considering another call. The server
+  can refuse deletion on a created space and leaves its data intact in that
+  case. Use `forget` for individual memories.
 
 ## Automatic memory in the other clients
 
-Only Claude Code has hooks. Everywhere else the agent uses Brain when the model
-decides to, and a skill loads only when its description matches the task. So
-connect also writes one short block, about 350 tokens, into the user-level
-instructions file of each configured client that reads one. The block is
-resent with every model call of a session, which is why it stays that small.
-It asks the agent to:
-
-- recall twice when a task starts, in one turn and with at most 5 results each:
-  once on the task's topic and once on "project conventions: package manager, test and build commands", so
-  a rule such as the package manager reaches a task whatever its topic; and
-  again only when the task changes direction;
-- use recalled conventions and decisions in place of re-reading code, but
-  treat a recalled claim about the code as a lead and check it before acting
-  on it; when the code disagrees, tell the user and offer to fix or forget the
-  memory;
-- never present a memory's reason as the user's words unless the memory says
-  the user said it;
-- when memories disagree, prefer what the user said over what an agent
-  recorded, however much newer the agent's record is, and ask when unclear;
-- tell the user when any Brain call fails or is refused, and never claim
-  success;
-- save at most one or two facts that stay true for the next fresh session
-  (conventions, where things live, decisions with their reasons) and only ones
-  recall did not return; never its own change, a task status or a run's result
-  ("tests passed"), which the code and git record;
-- when a memory is wrong, `forget` it and the near-duplicate ids recall lists
-  under `collapsed`; only when no memory already states the right fact,
-  `remember` it with those ids as `"replaces": ["<id>", ...]` instead; never
-  write text about earlier memories being wrong.
-
-It also says the connection picks the space and that the skills are for
-unusual work only, so a plain recall or remember needs no skill file.
+Connect writes a Brain block into the user-level instructions of clients
+that read one. Its workflow comes from the
+[brain-memory skill](skills/brain-memory/SKILL.md#before-and-after-work),
+which also supplies the Claude Code session-start guide. Recall the topic
+and project conventions before work, using successful context where it
+already covers either one. After work, remember one or two durable facts a
+future session needs and recall missed, without waiting to be asked.
 
 | Client | File | |
 |---|---|---|
@@ -479,21 +408,10 @@ one space.
 | `UserPromptSubmit` | captures what the prompt asks to remember into its space, while recalling against the prompt from both spaces, and injects the top matches |
 | `Stop`, `PreCompact`, `SessionEnd` | queue a detached distiller that reads the new part of the transcript and stores its durable facts, each in the project or the personal space |
 
-`SessionStart` first gives Claude a short guide, the plugin's counterpart of
-the block above. It says the notes injected with each prompt are what Brain
-holds for it, so Claude relies on them and calls `recall` only when the task
-changes direction, with 3–5 results; that recalled conventions and decisions
-stand in for reading code, while a note's claim about the code is a lead to
-check before acting on it, and a contradiction is told to the user with an
-offer to correct or forget the note; that a note's reason is never presented
-as something the user said unless the note records it; that what the user said
-beats what an agent recorded; that a
-failed or refused Brain call is told to the user; and the same correction rule
-as the block: forget the wrong memory, and remember a replacement only when no
-memory already states the right fact. With
-distillation on, the distiller saves what a later session needs; with
-`BRAIN_HOOKS_DISTILL=off` the guide carries the same save rules as the block
-above. A session whose recall failed gets no guide.
+`SessionStart` gives Claude the workflow from the brain-memory skill, including
+when a recall attempt fails. Injected context can satisfy either part of pre-work recall
+when it covers that part. The guide also carries the skill's unprompted
+durable-write rule, including when `BRAIN_HOOKS_DISTILL=off`.
 
 The injected blocks are `Conventions from Brain …`, `Standing memory from
 Brain …` or `Relevant memory from Brain …` for the project and `Your
@@ -588,15 +506,15 @@ same `skills/`, never another copy of the skills.
 |---|---|---|---|
 | Claude Code | the **plugin** — carries the hooks, the skills, brain-mcp on stdio, and the key in your OS keychain; its one `brain_url` option is the backend this install connected to | bundled with the plugin | `claude plugin uninstall brain@arc-labs`, then the `arc-labs` marketplace once nothing else is installed from it |
 | Codex CLI | `$CODEX_HOME/config.toml` or `~/.codex/config.toml` | `~/.agents/skills` | `codex mcp remove brain` |
-| Cursor | `~/.cursor/mcp.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
-| VS Code | `…/Code/User/mcp.json`, under `servers` | `~/.copilot/skills` | the `brain` entry, if its bearer is a Brain key |
-| Claude Desktop | `…/claude_desktop_config.json` | **uploaded by hand** — connect builds one `.zip` per skill in `~/.agents/skills-dist` | the `brain` entry, if it runs `@brain-db/mcp`; the archives |
-| Windsurf | `~/.codeium/windsurf/mcp_config.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
-| Zed | `~/.config/zed/settings.json` (`%APPDATA%\Zed\` on Windows), under `context_servers` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
-| Cline | `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_MCP_SETTINGS_PATH`, `$CLINE_DATA_DIR` and `$CLINE_DIR` move it) | `~/.agents/skills`, once Settings → Features → Enable Skills is on | the `brain` entry, if its bearer is a Brain key |
-| Gemini CLI | `~/.gemini/settings.json`, endpoint under `httpUrl` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
-| Copilot CLI | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` moves it) | `~/.copilot/skills` | the `brain` entry, if its bearer is a Brain key |
-| Warp | `~/.warp/.mcp.json` | `~/.agents/skills` | the `brain` entry, if its bearer is a Brain key |
+| Cursor | `~/.cursor/mcp.json` | `~/.agents/skills` | the matching recorded `brain` entry |
+| VS Code | `…/Code/User/mcp.json`, under `servers` | `~/.copilot/skills` | the matching recorded `brain` entry |
+| Claude Desktop | `…/claude_desktop_config.json` | **uploaded by hand** — connect builds one `.zip` per skill in `~/.agents/skills-dist` | the matching recorded `brain` entry and owned archives |
+| Windsurf | `~/.codeium/windsurf/mcp_config.json` | `~/.agents/skills` | the matching recorded `brain` entry |
+| Zed | `~/.config/zed/settings.json` (`%APPDATA%\Zed\` on Windows), under `context_servers` | `~/.agents/skills` | the matching recorded `brain` entry |
+| Cline | `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_MCP_SETTINGS_PATH`, `$CLINE_DATA_DIR` and `$CLINE_DIR` move it) | `~/.agents/skills`, once Settings → Features → Enable Skills is on | the matching recorded `brain` entry |
+| Gemini CLI | `~/.gemini/settings.json`, endpoint under `httpUrl` | `~/.agents/skills` | the matching recorded `brain` entry |
+| Copilot CLI | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` moves it) | `~/.copilot/skills` | the matching recorded `brain` entry |
+| Warp | `~/.warp/.mcp.json` | `~/.agents/skills` | the matching recorded `brain` entry |
 
 **Every connect brings the plugin up to date.** `claude plugin install` leaves
 an installed plugin at the version it has, so connect then runs
@@ -621,19 +539,16 @@ neither our repository nor a brain-kit checkout is never touched. When the
 installed plugin cannot take the granted space, connect names the missing
 `brain_space` option or binding and where it would come from.
 
-Claude Code is the asymmetric one, and deliberately: a user-scoped MCP server
-shadows a plugin's server of the same name, so writing one beside the plugin
-would break the thing we just installed. If an older install left such a
-server behind, this removes it — but only when it matches *our* signature. A
-`brain` server somebody else configured is reported, never deleted.
+Claude Code uses the plugin's server. A separate user-scoped `brain` server
+can shadow it, so resolve a conflicting entry in the client before relying
+on the plugin.
 
 Skills go to the directories the clients found on this machine actually read.
 In practice that is two: `~/.agents/skills`, which Codex reads as its USER
 scope and Cursor, Windsurf, Zed, Cline, Gemini CLI and Warp each document as a
 personal location; and `~/.copilot/skills`, the only personal directory VS Code's
-Copilot harness reads, which Copilot CLI reads too. Both get identical bytes —
-two copies that disagree would give two clients on one machine different
-answers for the same tools, which is what `doctor` checks for. A skill already
+Copilot harness reads, which Copilot CLI reads too. Both receive the same shipped skill files. Doctor compares the selected
+Codex skill files with the shipped copy. A skill already
 there that this tool did not install is left alone.
 
 Claude Desktop reads no skills directory on this machine: its skills are
@@ -642,9 +557,8 @@ uploaded to the app as a `.zip` holding the skill's folder at its top level.
 skill keeps its archive byte for byte) and names that folder; dragging each
 archive into Settings → Capabilities → Skills → Upload skill is the one step
 left to you, because the app offers no way to install a skill from outside it.
-`doctor` keeps saying so, since a client with the tools and no skill has the
-whole surface and no idea which tool answers the question. `disconnect` removes
-the archives.
+Disconnect removes matching owned archives. Skills uploaded inside Claude
+Desktop are managed in the app.
 
 Every JSON file is merged, not replaced: existing servers are preserved, a
 backup is written to `<file>.brain-backup` before the first change, the write

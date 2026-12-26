@@ -10,12 +10,15 @@ When recall is unexpectedly empty or a workspace change is planned, call
 `whoami({})`. Verify the returned namespace and `space_id` match the project.
 A space key is bound to its space. A namespace key needs an explicit space in
 client configuration (`X-Brain-Space` on HTTP or `BRAIN_SPACE` on stdio).
-To switch namespaces or spaces, run `brain connect` and select or create the
-workspace in the browser handoff. Verify the identity again before resuming.
+To switch namespaces or spaces, run `brain connect` and pick an existing
+workspace in the browser handoff. If the workspace is missing from the picker,
+create it in the dashboard first, then rerun `brain connect` and pick it.
+Verify the identity again before resuming.
 If identity fails or the target is unclear, stop any write or erasure.
 
 Sources: brain-mcp/src/server/tools/identity.ts:73,
-brain-mcp/src/server/result.ts:313, brain-kit/src/commands/connect.ts:376.
+brain-mcp/src/server/result.ts:313, brain-kit/src/commands/connect.ts:376,
+arc-labs-ai/apps/dashboard/app/(sheet)/(connect)/connect/page.tsx:748–786, :818–879.
 
 ## `list_spaces`
 
@@ -34,8 +37,9 @@ When the intended space is missing and the user wants it provisioned, call
 `create_space({})` with the intended connection. Optional `metadata` is an
 opaque, write-only string. The call ensures the space addressed by the
 credential and client configuration exists. To choose a different workspace,
-use the browser handoff. Retry the original operation after provisioning is
-confirmed. On permission or plan-limit refusal, stop and report the blocker.
+follow the reconnect steps in [`whoami`](#whoami). Retry the original operation
+after provisioning is confirmed. On permission or plan-limit refusal, stop
+and report the blocker.
 
 Source: brain-mcp/src/server/tools/workspace.ts:170.
 

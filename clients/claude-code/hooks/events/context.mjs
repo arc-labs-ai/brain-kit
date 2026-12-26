@@ -137,8 +137,7 @@ export function sessionNotice(input, deps) {
     takePinOffer(deps.cfg.dataDir, project.registryKey)
   ) {
     lines.push(
-      `Brain keeps memory for ${project.label} in space "${project.space}", derived from the ${
-        project.source === "remote" ? "git remote" : "first commit"
+      `Brain keeps memory for ${project.label} in space "${project.space}", derived from the ${project.source === "remote" ? "git remote" : "first commit"
       }. To keep it when the remote changes and share it with your team, run /brain-pin or commit .brain/project containing {"space":"${project.space}"}.`,
     );
   }
@@ -228,8 +227,8 @@ export async function recallSpaces(brain, query, maxResults, log) {
     brain.recall(query, maxResults, { space: "project" }),
     oneSpace
       ? Promise.resolve(
-          /** @type {import("../brain/index.mjs").RecallResult} */ ({ hits: [] }),
-        )
+          /** @type {import("../brain/index.mjs").RecallResult} */({ hits: [] }),
+      )
       : brain.recall(query, maxResults, { space: "personal" }),
   ]);
   let failed = false;

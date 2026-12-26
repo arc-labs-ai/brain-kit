@@ -2,7 +2,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Outcome, installForConnect } from "../src/clients/index.js";
+import { writeCodexConfig } from "../src/clients/codex-config.js";
+import { installForConnect } from "../src/clients/index.js";
+import { installForConnect as persistConnect } from "../src/clients/install.js";
 import { type ConnectOptions, connect } from "../src/commands/connect.js";
 import { item } from "../src/ui.js";
 import { PACKAGE_VERSION } from "../src/version.js";
@@ -44,6 +46,13 @@ const GRANT = {
 };
 const install = vi.mocked(installForConnect);
 
+const installNative: typeof installForConnect = (client, spec, dryRun) => {
+  if (client.id === "codex" && !dryRun) {
+    return { client, ...writeCodexConfig(spec) };
+  }
+  return persistConnect(client, spec, dryRun);
+};
+
 function reported(): Response {
   return Response.json({ status: "reported" });
 }
@@ -78,9 +87,15 @@ function fixture(
       });
     }
     if (path === `${SESSION_PATH}/claim`) return claim();
-    if (path === "/v1/connect/config") return Response.json({ mcp_url: GRANT.mcp_url });
+    if (path === "/v1/connect/config") {
+      return Response.json({ backend_url: GRANT.backend_url, mcp_url: GRANT.mcp_url });
+    }
     if (path === "/v1/whoami")
-      return Response.json({ namespace: "fixture", space: "personal" });
+      return Response.json({
+        namespace: "fixture",
+        space: "personal",
+        space_id: "018f23b9-5b80-7000-8000-000000000001",
+      });
     throw new Error(`Unexpected fixture request: ${path}`);
   });
   vi.stubGlobal("fetch", fetch);
@@ -102,16 +117,13 @@ describe("browser connect app reports", () => {
     home = mkdtempSync(join(tmpdir(), "brain-connect-report-"));
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("CODEX_HOME", join(home, ".codex"));
+    vi.stubEnv("APPDATA", join(home, "AppData", "Roaming"));
+    vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     vi.clearAllMocks();
-    install.mockImplementation(
-      (client): Outcome => ({
-        client,
-        status: "configured",
-        detail: "fixture install",
-      }),
-    );
+    install.mockImplementation(installNative);
   });
 
   afterEach(() => {
@@ -123,16 +135,14 @@ describe("browser connect app reports", () => {
 
   it("reports_apps_once", async () => {
     const { atReport, fetch, installsAtReport } = fixture();
-    install.mockImplementation((client) => ({
-      client,
-      status:
-        client.id === "cursor"
-          ? "configured"
-          : client.id === "codex"
-            ? "failed"
-            : "skipped",
-      detail: "fixture install",
-    }));
+    install.mockImplementation((client, spec, dryRun) => {
+      if (client.id === "cursor") return installNative(client, spec, dryRun);
+      return {
+        client,
+        status: client.id === "codex" ? "failed" : "skipped",
+        detail: "fixture install",
+      };
+    });
 
     expect(await connect(OPTIONS)).toBe(1);
     expect(atReport).toHaveBeenCalledTimes(1);
@@ -141,6 +151,7 @@ describe("browser connect app reports", () => {
       BEGIN,
       `${SESSION_PATH}/stream`,
       `${SESSION_PATH}/claim`,
+      "/v1/whoami",
       SESSION_PATH,
     ]);
     const [init] = atReport.mock.calls[0] ?? [];
@@ -162,7 +173,25 @@ describe("browser connect app reports", () => {
     expect(await connect(OPTIONS)).toBe(0);
     expect(install).toHaveBeenCalledTimes(3);
     expect(atReport).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(atReport.mock.calls[0]?.[0]?.body))).toEqual({
+      apps: { configured: ["cursor", "codex", "claude-desktop"], failed: [] },
+    });
     expect(item).not.toHaveBeenCalledWith("warn", "app report", expect.any(String));
+  });
+
+  it("reports an unpersisted adapter success as failed", async () => {
+    const { atReport } = fixture();
+    install.mockImplementation((client) => ({
+      client,
+      status: "configured",
+      detail: "fixture install without native state",
+    }));
+
+    expect(await connect({ ...OPTIONS, clients: ["cursor"] })).toBe(1);
+    expect(atReport).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(atReport.mock.calls[0]?.[0]?.body))).toEqual({
+      apps: { configured: [], failed: ["cursor"] },
+    });
   });
 
   it("reports empty arrays when every installation is skipped", async () => {

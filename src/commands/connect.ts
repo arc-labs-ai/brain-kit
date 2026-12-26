@@ -32,7 +32,6 @@ import {
   installSkills,
   instructionsFile,
   knownIds,
-  marketplaceState,
   packageSkills,
   resolveClients,
   skillArchivesDir,
@@ -41,12 +40,20 @@ import {
 import {
   type Artifact,
   InstallOwnership,
+  InstallOwnershipBusy,
+  InstallRecoveryError,
+  type NativeIntent,
   credentialIdentity,
-  identity,
   issuerOf,
   lockInstallOwnership,
 } from "../clients/install-ownership.js";
-import { serverIdentity, serverLocation, serverPackageSpec } from "../clients/install.js";
+import {
+  fileInstallIntent,
+  observeInstall,
+  serverIdentity,
+  serverLocation,
+  serverPackageSpec,
+} from "../clients/install.js";
 import {
   ConnectClient,
   ConnectError,
@@ -100,7 +107,8 @@ export type ConnectOptions = {
 };
 
 type ConnectGrant = Omit<Grant, "id">;
-type Preview = Omit<ConnectGrant, "space"> & { space?: never };
+type VerifiedGrant = ConnectGrant & { spaceId: string };
+type Preview = Omit<ConnectGrant, "space"> & { space?: never; spaceId?: never };
 
 type BrowserHandoff = {
   grant: ConnectGrant;
@@ -146,7 +154,7 @@ export async function connect(options: ConnectOptions): Promise<number> {
     return 1;
   }
 
-  let grant: ConnectGrant | Preview;
+  let grant: VerifiedGrant | Preview;
   let spec: ServerSpec;
   let reportApps: BrowserHandoff["reportApps"] | undefined;
   try {
@@ -170,7 +178,22 @@ export async function connect(options: ConnectOptions): Promise<number> {
       const machineId = machineIdFor(homedir(), options.dryRun);
       const browser = await handoff(options, present, machineId);
       if (typeof browser === "number") return browser;
-      grant = browser.grant;
+      const approved = browser.grant;
+      const workspace = await whoami(options.backendUrl, approved.apiKey);
+      if (
+        workspace.kind !== "ok" ||
+        !workspace.space ||
+        !workspace.spaceId ||
+        workspace.namespace !== approved.namespace ||
+        (workspace.space !== approved.space && workspace.spaceId !== approved.space)
+      ) {
+        problem(
+          "Could not verify the approved workspace.",
+          "Check the workspace selection and run connect again.",
+        );
+        return 1;
+      }
+      grant = { ...approved, namespace: workspace.namespace, spaceId: workspace.spaceId };
       reportApps = browser.reportApps;
     }
     spec = specFor(grant, options);
@@ -212,7 +235,14 @@ export async function connect(options: ConnectOptions): Promise<number> {
     } finally {
       release?.();
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof InstallOwnershipBusy) {
+      problem(
+        "Another Brain installation operation is in progress.",
+        "Wait for it to finish, then retry.",
+      );
+      return 3;
+    }
     problem(
       "Could not complete the managed installation.",
       "Check ~/.brain and run connect again.",
@@ -224,15 +254,19 @@ export async function connect(options: ConnectOptions): Promise<number> {
 async function configure(
   options: ConnectOptions,
   present: ClientTarget[],
-  grant: ConnectGrant | Preview,
+  grant: VerifiedGrant | Preview,
   spec: ServerSpec,
   reportApps: BrowserHandoff["reportApps"] | undefined,
 ): Promise<number> {
-  let ownership: InstallOwnership | undefined;
+  let managed:
+    | { ownership: InstallOwnership; namespace: string; spaceId: string }
+    | undefined;
   if (!options.dryRun) {
     try {
-      ownership = new InstallOwnership();
+      if (grant.spaceId === undefined) throw new Error("Missing verified workspace");
+      const ownership = new InstallOwnership();
       ownership.prepare();
+      managed = { ownership, namespace: grant.namespace, spaceId: grant.spaceId };
     } catch {
       problem(
         "Could not save installation ownership.",
@@ -241,14 +275,28 @@ async function configure(
       return 1;
     }
   }
+  const ownership = managed?.ownership;
   const issuer = issuerOf(options.backendUrl);
   const credential = credentialIdentity(issuer, grant.apiKey);
   section(options.dryRun ? "would configure" : "configuration");
   const outcomes: Outcome[] = present.map((target) => {
-    if (!ownership) return installForConnect(target, spec, true);
+    if (!managed) return installForConnect(target, spec, true);
+    const { ownership, namespace, spaceId } = managed;
     try {
       const location = serverLocation(target);
-      const previous = ownership.get(target.id);
+      const recover = () =>
+        ownership.recover(target.id, location, (intent) =>
+          observeInstall(target, intent),
+        );
+      const { installation: previous, partial } = recover();
+      if (partial) {
+        return {
+          client: target,
+          status: "failed",
+          detail:
+            "An interrupted Claude install is available for cleanup. Run disconnect, then reconnect.",
+        };
+      }
       const current = serverIdentity(target);
       if (
         (previous && previous.location !== location) ||
@@ -260,43 +308,64 @@ async function configure(
           detail: "An existing Brain entry has no matching ownership record.",
         };
       }
-      const marketBefore =
-        target.writer.kind === "plugin" ? marketplaceState(target.writer.bin) : undefined;
-      const outcome = installForConnect(target, spec, false);
-      if (outcome.status !== "configured") return outcome;
-      const server = serverIdentity(target);
-      if (server === undefined) throw new Error("Missing configured server");
-      const artifacts = [...(previous?.artifacts ?? [])];
-      if (target.writer.kind === "plugin" && marketBefore?.kind === "absent") {
-        const market = marketplaceState(target.writer.bin);
-        if (market.kind === "ours" && market.where) {
-          artifacts.push({
-            kind: "marketplace",
-            path: location,
-            identity: identity(market.where),
-          });
-        }
-      }
-      ownership.save({
+      const installation = {
         client: target.id,
         issuer,
+        namespace,
+        spaceId,
         credential,
         origin:
           options.apiKey !== undefined ||
           (previous?.credential === credential && previous.origin === "supplied")
-            ? "supplied"
-            : "handoff",
-        server,
+            ? ("supplied" as const)
+            : ("handoff" as const),
         location,
         revoked: false,
-        artifacts,
-      });
+      };
+      let intended: NativeIntent | undefined;
+      const checkpoint = (intent: NativeIntent) => {
+        if (!intended && intent.before !== (current ?? null)) {
+          throw new InstallRecoveryError(
+            intent.stage,
+            "The native entry changed before installation.",
+          );
+        }
+        try {
+          ownership.begin(installation, intent);
+          intended = intent;
+        } catch {
+          throw new InstallRecoveryError(
+            intent.stage,
+            "Could not publish pending ownership.",
+          );
+        }
+      };
+      let outcome: Outcome;
+      if (target.writer.kind === "plugin") {
+        outcome = installForConnect(target, spec, false, checkpoint);
+      } else {
+        const plan = fileInstallIntent(target, spec, current ?? null);
+        if (plan.kind === "failed")
+          return { client: target, status: "failed", detail: plan.detail };
+        checkpoint(plan.intent);
+        outcome = installForConnect(target, spec, false);
+      }
+      if (outcome.status !== "configured") return outcome;
+      if (!recover().completed) {
+        throw new InstallRecoveryError(
+          intended?.stage ?? "native configuration",
+          "Could not verify the configured server. Preserved the installation.",
+        );
+      }
       return outcome;
-    } catch {
+    } catch (error) {
       return {
         client: target,
         status: "failed",
-        detail: "Could not establish installation ownership.",
+        detail:
+          error instanceof InstallRecoveryError
+            ? error.message
+            : "Could not establish installation ownership.",
       };
     }
   });
@@ -645,7 +714,7 @@ export function specFor(
 }
 
 /** Resolve the workspace for a headless install from the supplied credential. */
-async function directGrant(options: ConnectOptions): Promise<ConnectGrant | number> {
+async function directGrant(options: ConnectOptions): Promise<VerifiedGrant | number> {
   const apiKey = options.apiKey;
   if (!apiKey || !/^[!-~]+$/.test(apiKey)) {
     problem(
@@ -687,9 +756,17 @@ async function directGrant(options: ConnectOptions): Promise<ConnectGrant | numb
     );
     return 1;
   }
+  if (!identity.spaceId) {
+    problem(
+      "The supplied key resolved to no immutable space ID.",
+      "Check the issuing backend and try again.",
+    );
+    return 1;
+  }
   return {
     apiKey,
     namespace: identity.namespace,
+    spaceId: identity.spaceId,
     space: identity.space,
     ...announced,
   };
@@ -734,7 +811,12 @@ async function deployment(backendUrl: string) {
 
 /** What `whoami` had to say about a key. */
 type Identity =
-  | { kind: "ok"; namespace: string; space: string | undefined }
+  | {
+      kind: "ok";
+      namespace: string;
+      space: string | undefined;
+      spaceId: string | undefined;
+    }
   | { kind: "refused" }
   | { kind: "unreachable"; detail: string };
 
@@ -779,8 +861,13 @@ async function whoami(backendUrl: string, apiKey: string): Promise<Identity> {
     // `space` is the space's slug, or its id when it has no slug: either one
     // addresses it in `X-Brain-Space`.
     const space = readString(body, "space");
-    const trimmed = space?.trim();
-    return { kind: "ok", namespace, space: trimmed };
+    const spaceId = readString(body, "space_id");
+    return {
+      kind: "ok",
+      namespace,
+      space: space?.trim(),
+      spaceId: spaceId && spaceId.trim() === spaceId ? spaceId : undefined,
+    };
   } catch {
     if (controller.signal.aborted) {
       return { kind: "unreachable", detail: "it did not answer within 15s" };

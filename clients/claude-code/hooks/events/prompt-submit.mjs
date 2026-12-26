@@ -56,12 +56,12 @@ export async function onPrompt(input, deps) {
     candidates.length === 0
       ? Promise.resolve({ results: [] })
       : captureFacts(brain, candidates, {
-          dataDir: deps.cfg.dataDir,
-          targets: targetsOf(scope),
-          now,
-          recalled: loadNotes(deps.cfg.dataDir, sessionId).recalled,
-          log: deps.log,
-        });
+        dataDir: deps.cfg.dataDir,
+        targets: targetsOf(scope),
+        now,
+        recalled: loadNotes(deps.cfg.dataDir, sessionId).recalled,
+        log: deps.log,
+      });
 
   const wantsRecall =
     prompt.trim().length >= MIN_RECALL_PROMPT_CHARS &&

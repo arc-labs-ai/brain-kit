@@ -1,3 +1,4 @@
+import { fork, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -7,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
@@ -267,7 +268,11 @@ describe("managed disconnect through the CLI", () => {
         return Response.json({ backend_url: backend, mcp_url: mcp });
       }
       if (url.pathname === "/v1/whoami") {
-        return Response.json({ namespace: "fixture", space: "personal" });
+        return Response.json({
+          namespace: "fixture",
+          space: "personal",
+          space_id: "018f23b9-5b80-7000-8000-000000000001",
+        });
       }
       if (url.pathname === "/v1/connect/sessions") {
         return Response.json(
@@ -363,6 +368,92 @@ else if (area === "mcp" && action === "remove" && name === "brain") {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it("ownership lock recovers after SIGKILL and excludes racing retries", async () => {
+    expect(await connect("--client", "cursor")).toBe(0);
+    const configBefore = readFileSync(cursor, "utf8");
+    const recordBefore = readFileSync(ownership, "utf8");
+    const preload = join(home, "hold-revoke.mjs");
+    writeFileSync(
+      preload,
+      `globalThis.fetch = async (input, init) => {
+        const url = new URL(input);
+        if (url.origin !== ${JSON.stringify(backend)} ||
+            url.pathname !== "/v1/connect/keys/self" || init?.method !== "DELETE") {
+          throw new Error("Unexpected fixture request");
+        }
+        await new Promise((resolve) => {
+          process.once("message", resolve);
+          process.send("revoking");
+        });
+        return new Response(null, { status: 503 });
+      };`,
+    );
+
+    const launch = (...args: string[]) => {
+      const child = fork(
+        resolve("dist/bin.js"),
+        ["disconnect", "--client", "cursor", ...args],
+        {
+          execArgv: ["--import", preload],
+          silent: true,
+          timeout: 4_000,
+          killSignal: "SIGKILL",
+        },
+      );
+      let output = "";
+      child.stdout?.on("data", (chunk: Buffer) => {
+        output += chunk.toString();
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        output += chunk.toString();
+      });
+      const done = new Promise<{
+        code: number | null;
+        signal: NodeJS.Signals | null;
+        output: string;
+      }>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", (code, signal) => resolve({ code, signal, output }));
+      });
+      const ready = Promise.race([
+        new Promise((resolve) => child.once("message", resolve)),
+        done,
+      ]);
+      return { child, done, ready };
+    };
+
+    const holder = launch();
+    expect(await holder.ready).toBe("revoking");
+    const busy = await launch().done;
+    expect(busy.code).toBe(3);
+    expect(busy.output).toContain("Another Brain installation operation is in progress.");
+    expect(busy.output).toContain("then retry");
+    expect(holder.child.kill("SIGKILL")).toBe(true);
+    expect(await holder.done).toMatchObject({ code: null, signal: "SIGKILL" });
+
+    const first = launch();
+    const second = launch();
+    const loser = await Promise.race([
+      first.done.then((result) => ({ result, winner: second })),
+      second.done.then((result) => ({ result, winner: first })),
+    ]);
+    expect(loser.result.code).toBe(3);
+    expect(loser.result.output).toContain(
+      "Another Brain installation operation is in progress.",
+    );
+    expect(await loser.winner.ready).toBe("revoking");
+    expect(readFileSync(cursor, "utf8")).toBe(configBefore);
+    expect(readFileSync(ownership, "utf8")).toBe(recordBefore);
+
+    loser.winner.child.send("release");
+    const refused = await loser.winner.done;
+    expect(refused.code).toBe(1);
+    expect(refused.output).toContain("Credential revocation failed");
+    expect(await launch("--keep-key").done).toMatchObject({ code: 0 });
+    expect(cursorServer()).toBeUndefined();
+    expect(JSON.parse(readFileSync(ownership, "utf8"))).toEqual([]);
+  }, 15_000);
+
   it("preserves a shared key and skills until the last managed client is removed", async () => {
     mkdirSync(dirname(cursor), { recursive: true });
     mergeServer(file(cursor), "other", OURS_LOCAL);
@@ -389,32 +480,39 @@ else if (area === "mcp" && action === "remove" && name === "brain") {
     expect(revocations()).toBe(1);
   });
 
-  it.each([
-    ["preserves the pre-existing marketplace", true, false],
-    ["removes the managed marketplace", false, false],
-    ["removes the partial install and preserves unrelated config", false, true],
-  ])(
-    "removes Claude Code and Codex together and %s",
-    async (_label, preexisting, partial) => {
-      const registration = join(home, "marketplaces.json");
-      const listing = join(home, "plugins.json");
-      const checkout = process.cwd();
-      const manifest = join(checkout, "clients", "claude-code");
-      const market = [{ name: "arc-labs", path: checkout }];
-      writeFileSync(registration, JSON.stringify(preexisting ? market : []));
-      const unrelated = { id: "unrelated@elsewhere", scope: "user" };
-      const initialPlugins = partial ? [unrelated] : [];
-      writeFileSync(listing, JSON.stringify(initialPlugins));
-      writeFileSync(
-        join(home, "bin", "claude"),
-        String.raw`#!${process.execPath}
+  function claudeFixture(preexisting = false, partial = false) {
+    const registration = join(home, "marketplaces.json");
+    const listing = join(home, "plugins.json");
+    const options = join(home, "plugin-options.json");
+    const checkout = process.cwd();
+    const manifest = join(checkout, "clients", "claude-code");
+    const market = [{ name: "arc-labs", path: checkout }];
+    writeFileSync(registration, JSON.stringify(preexisting ? market : []));
+    const unrelated = { id: "unrelated@elsewhere", scope: "user" };
+    const initialPlugins = partial ? [unrelated] : [];
+    writeFileSync(listing, JSON.stringify(initialPlugins));
+    writeFileSync(
+      join(home, "bin", "claude"),
+      String.raw`#!${process.execPath}
 const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
 const command = args.slice(0, 2).join(" ");
 const registry = ${JSON.stringify(registration)};
 const plugins = ${JSON.stringify(listing)};
+const options = ${JSON.stringify(options)};
+const root = ${JSON.stringify(manifest)};
+const readOptions = () => fs.existsSync(options) ? JSON.parse(fs.readFileSync(options, "utf8")) : {};
 if (args[0] === "--version") console.log("fixture Claude Code");
-else if (command === "mcp get") {
+else if (args[0] === "--init-only") {
+  if (process.env.FIXTURE_CLAUDE_UNREADABLE) process.exit(1);
+  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: root };
+  for (const [name, value] of Object.entries(readOptions())) {
+    env["CLAUDE_PLUGIN_OPTION_" + name.toUpperCase()] = value;
+  }
+  const result = spawnSync(process.execPath, [root + "/hooks/brain-hook.mjs", "session-start"], { env });
+  process.exitCode = result.status ?? 1;
+} else if (command === "mcp get") {
   console.error('No MCP server named "brain".');
   process.exitCode = 1;
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace list") {
@@ -430,11 +528,14 @@ else if (command === "mcp get") {
   console.log(fs.readFileSync(plugins, "utf8"));
 } else if (command === "plugin install") {
   const entries = JSON.parse(fs.readFileSync(plugins, "utf8"));
+  const manifest = JSON.parse(fs.readFileSync(root + "/.claude-plugin/plugin.json", "utf8"));
   entries.push({
-    id: "brain@arc-labs", scope: "user", version: "fixture",
-    installPath: ${JSON.stringify(manifest)}
+    id: "brain@arc-labs", scope: "user", version: manifest.version, enabled: true,
+    installPath: root,
+    mcpServers: manifest.mcpServers
   });
   fs.writeFileSync(plugins, JSON.stringify(entries));
+  if (process.env.FIXTURE_CRASH_AFTER_PLUGIN_INSTALL) process.kill(process.ppid, "SIGKILL");
 } else if (command === "plugin update") {
   console.log(JSON.stringify({ updateOutcome: "up_to_date" }));
 } else if (command === "plugin configure") {
@@ -443,15 +544,165 @@ else if (command === "mcp get") {
     if (${partial}) {
       console.error("Failed to save sensitive plugin options for brain@arc-labs to secure storage");
       process.exitCode = 1;
-    } else console.log(JSON.stringify({ saved: Object.keys(values) }));
-  } else console.log("api_key (not set)");
+    } else {
+      fs.writeFileSync(options, JSON.stringify(values));
+      if (process.env.FIXTURE_CRASH_AFTER_PLUGIN_OPTIONS) process.kill(process.ppid, "SIGKILL");
+      console.log(JSON.stringify({ saved: Object.keys(values) }));
+    }
+  } else if (args.includes("--json")) {
+    const values = readOptions();
+    console.log(JSON.stringify({ pluginId: args[2], inputs: { ...values, api_key: "" }, configured: Object.keys(values) }));
+  } else console.log(fs.existsSync(options) ? "api_key (set)" : "api_key (not set)");
 } else if (command === "plugin uninstall" && args.includes("--scope") && args.includes("user")) {
   const entries = JSON.parse(fs.readFileSync(plugins, "utf8"));
   fs.writeFileSync(plugins, JSON.stringify(entries.filter(({ id }) => id !== args[2])));
+  fs.rmSync(options, { force: true });
   console.log(JSON.stringify({ outcome: "ok" }));
 } else process.exitCode = 2;
 `,
-        { mode: 0o700 },
+      { mode: 0o700 },
+    );
+    return { registration, listing, options, initialPlugins, market };
+  }
+
+  function interruptConnect(client: string, stage: "codex" | "plugin" | "options") {
+    const preload = join(home, "interrupt-install.mjs");
+    writeFileSync(
+      preload,
+      `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      globalThis.fetch = async (input) => {
+        const url = new URL(input);
+        if (url.origin === ${JSON.stringify(backend)} && url.pathname === "/v1/connect/config")
+          return Response.json({ backend_url: ${JSON.stringify(backend)}, mcp_url: ${JSON.stringify(mcp)} });
+        if (url.origin === ${JSON.stringify(backend)} && url.pathname === "/v1/whoami")
+          return Response.json({ namespace: "fixture", space: "personal", space_id: "018f23b9-5b80-7000-8000-000000000001" });
+        throw new Error("Unexpected fixture request");
+      };
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (to === ${JSON.stringify(stage === "codex" ? codex : null)}) process.kill(process.pid, "SIGKILL");
+      };
+      syncBuiltinESMExports();
+    `,
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        preload,
+        resolve("dist/bin.js"),
+        "connect",
+        "--local",
+        "--no-browser",
+        "--client",
+        client,
+        "--key-stdin",
+      ],
+      {
+        env: {
+          ...process.env,
+          FIXTURE_CRASH_AFTER_PLUGIN_INSTALL: stage === "plugin" ? "1" : "",
+          FIXTURE_CRASH_AFTER_PLUGIN_OPTIONS: stage === "options" ? "1" : "",
+        },
+        input: `${key}\n`,
+        timeout: 8_000,
+        killSignal: "SIGTERM",
+      },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBeNull();
+    expect(result.signal).toBe("SIGKILL");
+    expect(JSON.parse(readFileSync(ownership, "utf8"))).toEqual([]);
+    const pending = join(home, ".brain", `pending-${client}-install.json`);
+    const intent = readFileSync(pending, "utf8");
+    expect(intent).not.toContain(key);
+    return { pending, intent };
+  }
+
+  it.each([false, true])(
+    "installation recovery after a Codex config write, substituted=%s",
+    async (substituted) => {
+      const { pending, intent } = interruptConnect("codex", "codex");
+      expect(codexServer()).toBe("found");
+      if (substituted) {
+        const changed = readFileSync(codex, "utf8").replace(mcp, `${mcp}/foreign`);
+        writeFileSync(codex, changed);
+        expect(await connect("--client", "codex", "--key-stdin")).toBe(1);
+        expect(await remove("--client", "codex")).toBe(1);
+        expect(process.stderr.write).toHaveBeenCalledWith(
+          expect.stringContaining("Installation recovery (native configuration)"),
+        );
+        expect(readFileSync(codex, "utf8")).toBe(changed);
+        expect(readFileSync(pending, "utf8")).toBe(intent);
+        expect(JSON.parse(readFileSync(ownership, "utf8"))).toEqual([]);
+      } else {
+        expect(await connect("--client", "codex", "--key-stdin")).toBe(0);
+        expect(existsSync(pending)).toBe(false);
+        expect(await remove("--client", "codex")).toBe(0);
+        expect(codexServer()).toBe("none");
+      }
+      expect(revocations()).toBe(0);
+    },
+  );
+
+  it.each([false, true])(
+    "installation recovery after a Claude partial plugin write, substituted=%s",
+    async (substituted) => {
+      const { registration, listing, options, initialPlugins } = claudeFixture(
+        false,
+        true,
+      );
+      const { pending, intent } = interruptConnect("claude-code", "plugin");
+      expect(existsSync(options)).toBe(false);
+      const plugins = JSON.parse(readFileSync(listing, "utf8"));
+      expect(plugins).toHaveLength(initialPlugins.length + 1);
+      if (substituted) {
+        writeFileSync(options, JSON.stringify({ brain_space: "foreign" }));
+        const paths = [listing, registration, options];
+        const before = paths.map((path) => readFileSync(path, "utf8"));
+        expect(await remove("--client", "claude-code")).toBe(1);
+        expect(process.stderr.write).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "Installation recovery (Claude plugin installation): The native entry changed.",
+          ),
+        );
+        expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(before);
+        expect(readFileSync(pending, "utf8")).toBe(intent);
+      } else {
+        expect(await remove("--client", "claude-code")).toBe(0);
+        expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual(initialPlugins);
+        expect(JSON.parse(readFileSync(registration, "utf8"))).toEqual([]);
+        expect(existsSync(pending)).toBe(false);
+      }
+      expect(revocations()).toBe(0);
+    },
+  );
+
+  it("installation recovery after Claude saves the workspace options", async () => {
+    const { registration, listing, options } = claudeFixture();
+    const { pending } = interruptConnect("claude-code", "options");
+    expect(existsSync(options)).toBe(true);
+    expect(await remove("--client", "claude-code")).toBe(0);
+    expect(existsSync(options)).toBe(false);
+    expect(existsSync(pending)).toBe(false);
+    expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual([]);
+    expect(JSON.parse(readFileSync(registration, "utf8"))).toEqual([]);
+    expect(revocations()).toBe(0);
+  });
+
+  it.each([
+    ["preserves the pre-existing marketplace", true, false],
+    ["removes the managed marketplace", false, false],
+    ["removes the partial install and preserves unrelated config", false, true],
+  ])(
+    "removes Claude Code and Codex together and %s",
+    async (_label, preexisting, partial) => {
+      const { registration, listing, initialPlugins, market } = claudeFixture(
+        preexisting,
+        partial,
       );
       expect(
         await connect("--client", "claude-code", "--client", "codex", "--key-stdin"),
@@ -471,6 +722,119 @@ else if (command === "mcp get") {
         preexisting ? market : [],
       );
       expect(codexServer()).toBe("none");
+      expect(revocations()).toBe(0);
+    },
+  );
+
+  it("revokes the final Claude handoff exactly once after a denied attempt", async () => {
+    const { listing, registration, options } = claudeFixture();
+    expect(await connect("--client", "claude-code")).toBe(0);
+    const paths = [listing, registration, options, ownership];
+    const before = paths.map((path) => readFileSync(path, "utf8"));
+    expect(await remove("--dry-run")).toBe(0);
+    expect(revocations()).toBe(0);
+    revokeStatus = 403;
+    expect(await remove()).toBe(1);
+    expect(revocations()).toBe(1);
+    expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(before);
+    revokeStatus = 204;
+    expect(await remove()).toBe(0);
+    expect(await remove()).toBe(0);
+    expect(revocations()).toBe(2);
+    expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual([]);
+    expect(existsSync(options)).toBe(false);
+  });
+
+  it("preserves Claude options changed during revocation and retries cleanup without revoking again", async () => {
+    const { listing, registration, options } = claudeFixture();
+    expect(await connect("--client", "claude-code")).toBe(0);
+    const before = readFileSync(options, "utf8");
+    const changed = JSON.stringify({ ...JSON.parse(before), brain_space: "edited" });
+    const respond = fetch.getMockImplementation();
+    if (!respond) throw new Error("Missing fetch fixture");
+    fetch.mockImplementation(async (input, init) => {
+      const response = await respond(input, init);
+      if (init?.method === "DELETE") writeFileSync(options, changed);
+      return response;
+    });
+    expect(await remove()).toBe(1);
+    expect(revocations()).toBe(1);
+    expect(readFileSync(options, "utf8")).toBe(changed);
+    expect(JSON.parse(readFileSync(listing, "utf8"))).toHaveLength(1);
+    expect(JSON.parse(readFileSync(registration, "utf8"))).toHaveLength(1);
+    writeFileSync(options, before);
+    expect(await remove()).toBe(0);
+    expect(revocations()).toBe(1);
+  });
+
+  const optionChanges = [
+    ["mcp_url", "http://127.0.0.1:8765/changed"],
+    ["brain_url", "http://127.0.0.1:8081"],
+    ["brain_space", "changed"],
+    ["api_key", "brain_changed_fixture"],
+  ] as const;
+
+  it.each(
+    [false, true].flatMap((partial) =>
+      optionChanges.map(([option, value]) => ({
+        scenario: partial ? "installation recovery preserves" : "preserves",
+        partial,
+        option,
+        value,
+      })),
+    ),
+  )(
+    "$scenario changed Claude $option with partial=$partial",
+    async ({ partial, option, value }) => {
+      const { listing, registration, options } = claudeFixture(false, partial);
+      expect(await connect("--client", "claude-code")).toBe(partial ? 1 : 0);
+      const previous = partial ? {} : JSON.parse(readFileSync(options, "utf8"));
+      writeFileSync(options, JSON.stringify({ ...previous, [option]: value }));
+      const record = partial
+        ? join(home, ".brain", "pending-claude-code-install.json")
+        : ownership;
+      const paths = [listing, registration, options, record];
+      const before = paths.map((path) => readFileSync(path, "utf8"));
+      expect(await remove()).toBe(partial ? 1 : 0);
+      expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(before);
+      expect(revocations()).toBe(0);
+    },
+  );
+
+  it("preserves the unreadable Claude install and its artifacts", async () => {
+    const { listing, registration, options } = claudeFixture();
+    expect(await connect("--client", "claude-code")).toBe(0);
+    const paths = [listing, registration, options, ownership];
+    const before = paths.map((path) => readFileSync(path, "utf8"));
+    vi.stubEnv("FIXTURE_CLAUDE_UNREADABLE", "1");
+    expect(await remove()).toBe(1);
+    expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(before);
+    expect(revocations()).toBe(0);
+  });
+
+  it.each(["unmanaged Claude server", "managed Codex profile", "keep-key"])(
+    "removes Claude while preserving a handoff credential with %s",
+    async (reason) => {
+      const { listing } = claudeFixture();
+      const args = ["--client", "claude-code"];
+      if (reason === "managed Codex profile") args.push("--client", "codex");
+      expect(await connect(...args)).toBe(0);
+      if (reason === "unmanaged Claude server") {
+        writeFileSync(
+          join(home, ".claude.json"),
+          JSON.stringify({
+            mcpServers: { secondary: { headers: { Authorization: `Bearer ${key}` } } },
+          }),
+        );
+      }
+      expect(
+        await remove(
+          "--client",
+          "claude-code",
+          ...(reason === "keep-key" ? ["--keep-key"] : []),
+        ),
+      ).toBe(0);
+      expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual([]);
       expect(revocations()).toBe(0);
     },
   );

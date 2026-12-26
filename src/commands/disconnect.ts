@@ -10,6 +10,8 @@ import {
 import {
   type Artifact,
   InstallOwnership,
+  InstallOwnershipBusy,
+  InstallRecoveryError,
   type Installation,
   artifactIdentity,
   credentialIdentity,
@@ -20,10 +22,10 @@ import {
 import {
   MARKETPLACE,
   PLUGIN,
+  claudePluginSnapshot,
   marketplaceState,
   mightUseCredential,
-  partialPluginPath,
-  readPartialPlugin,
+  observeInstall,
   serverIdentity,
   serverLocation,
   storedConfigRemains,
@@ -60,7 +62,14 @@ export async function disconnect(options: DisconnectOptions): Promise<number> {
     } finally {
       release();
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof InstallOwnershipBusy) {
+      problem(
+        "Another Brain installation operation is in progress.",
+        "Wait for it to finish, then retry.",
+      );
+      return 3;
+    }
     problem(
       "Could not access installation ownership.",
       "Check ~/.brain before retrying.",
@@ -76,39 +85,50 @@ async function removeChosen(
 ): Promise<number> {
   let failed = false;
   for (const target of chosen) {
-    const entry = ownership.get(target.id);
     try {
-      const partial = target.writer.kind === "plugin" ? readPartialPlugin() : undefined;
+      const { installation: entry, partial } = ownership.recover(
+        target.id,
+        serverLocation(target),
+        (intent) => observeInstall(target, intent),
+        options.dryRun,
+      );
       if (partial) {
-        const server = serverIdentity(target);
+        const snapshot = removalSnapshot(target);
+        const { server } = snapshot;
         if (
-          partial.location !== serverLocation(target) ||
-          (server !== undefined && server !== partial.server && server !== entry?.server)
+          (entry !== undefined && entry.location !== serverLocation(target)) ||
+          (server ?? null) !== partial.server
         ) {
-          item(
-            "warn",
-            target.label,
+          throw new InstallRecoveryError(
+            partial.stage,
             "The partial installation changed. Preserved the installation.",
           );
-          continue;
         }
-        if (server !== undefined && server !== entry?.server) {
-          removeManagedServer(target, options.dryRun);
+        const partialOnly = server !== undefined && server !== entry?.server;
+        if (partialOnly) {
+          removeManagedServer(target, server, options.dryRun);
         }
-        if (entry) await removeInstallation(target, entry, ownership, options);
-        else checkPluginOptionsRemoved(target, options.dryRun);
+        if (entry) {
+          await removeInstallation(
+            target,
+            entry,
+            ownership,
+            options,
+            partialOnly ? (options.dryRun ? { server: undefined } : undefined) : snapshot,
+          );
+        } else checkPluginOptionsRemoved(target, options.dryRun);
         const removedMarketplace =
           partial.marketplace === null ||
           removeArtifact(
             target,
             {
               kind: "marketplace",
-              path: partial.location,
+              path: serverLocation(target),
               identity: partial.marketplace,
             },
             options.dryRun,
           );
-        if (removedMarketplace && !options.dryRun) rmSync(partialPluginPath());
+        if (removedMarketplace && !options.dryRun) ownership.clearPending(target.id);
       } else if (entry) {
         await removeInstallation(target, entry, ownership, options);
       } else if (options.clients.length) {
@@ -119,7 +139,7 @@ async function removeChosen(
       item(
         "fail",
         target.label,
-        error instanceof RemovalError
+        error instanceof RemovalError || error instanceof InstallRecoveryError
           ? error.message
           : "Could not verify or remove the installation. Run disconnect again.",
       );
@@ -135,6 +155,7 @@ async function removeInstallation(
   installation: Installation,
   ownership: InstallOwnership,
   options: DisconnectOptions,
+  snapshot?: ReturnType<typeof removalSnapshot>,
 ): Promise<void> {
   let entry = installation;
   if (entry.location !== serverLocation(target)) {
@@ -145,7 +166,7 @@ async function removeInstallation(
     );
     return;
   }
-  const server = serverIdentity(target);
+  const { server, nativeKey } = snapshot ?? removalSnapshot(target);
   if (server !== undefined && server !== entry.server) {
     item("warn", target.label, "The MCP entry changed. Preserved the installation.");
     return;
@@ -153,7 +174,7 @@ async function removeInstallation(
 
   // Keep the credential in its config until revocation has been acknowledged.
   if (server !== undefined && !entry.revoked) {
-    const key = revocableKey(target, entry, ownership, options);
+    const key = revocableKey(target, entry, ownership, options, nativeKey);
     if (key && !options.dryRun) {
       try {
         await new ConnectClient({
@@ -180,9 +201,7 @@ async function removeInstallation(
   }
 
   if (server !== undefined) {
-    if (serverIdentity(target) !== entry.server)
-      throw new RemovalError("The MCP entry changed during disconnect.");
-    removeManagedServer(target, options.dryRun);
+    removeManagedServer(target, server, options.dryRun);
   }
   checkPluginOptionsRemoved(target, options.dryRun);
 
@@ -217,12 +236,38 @@ async function removeInstallation(
   }
 }
 
-function removeManagedServer(target: ClientTarget, dryRun: boolean): void {
+function removalSnapshot(target: ClientTarget): {
+  server: string | undefined;
+  nativeKey?: ReturnType<typeof installedKey>;
+} {
+  if (target.writer.kind !== "plugin") return { server: serverIdentity(target) };
+  const snapshot = claudePluginSnapshot(target.writer.bin);
+  if (snapshot.kind === "unreadable")
+    throw new RemovalError(
+      "Could not verify active Claude Code options. Preserved the installation.",
+    );
+  if (snapshot.kind === "absent") return { server: undefined };
+  return {
+    server: snapshot.fingerprint,
+    nativeKey:
+      snapshot.kind === "active"
+        ? { kind: "found", key: snapshot.key, backendUrl: snapshot.backendUrl }
+        : { kind: "none" },
+  };
+}
+
+function removeManagedServer(
+  target: ClientTarget,
+  server: string,
+  dryRun: boolean,
+): void {
+  if (removalSnapshot(target).server !== server)
+    throw new RemovalError("The MCP entry changed during disconnect.");
   const removal = uninstall(target, dryRun);
   if (removal.status === "failed" || removal.status === "kept") {
     throw new RemovalError("Could not remove the MCP entry. Run disconnect again.");
   }
-  if (!dryRun && serverIdentity(target) !== undefined) {
+  if (!dryRun && removalSnapshot(target).server !== undefined) {
     throw new RemovalError("The MCP entry is still present. Run disconnect again.");
   }
   item(dryRun ? "skip" : "ok", target.label, removal.detail);
@@ -245,6 +290,7 @@ function revocableKey(
   entry: Installation,
   ownership: InstallOwnership,
   options: DisconnectOptions,
+  nativeKey: ReturnType<typeof installedKey> | undefined,
 ): string | undefined {
   if (
     options.keepKey ||
@@ -252,7 +298,7 @@ function revocableKey(
     (options.backendUrl !== undefined && issuerOf(options.backendUrl) !== entry.issuer)
   )
     return undefined;
-  const location = installedKey(target);
+  const location = nativeKey ?? installedKey(target);
   if (
     location.kind !== "found" ||
     (location.backendUrl !== undefined &&
@@ -266,7 +312,13 @@ function revocableKey(
     return undefined;
   try {
     if (
-      targets().some((client) => mightUseCredential(client, key, client.id === target.id))
+      targets().some((client) =>
+        mightUseCredential(
+          client,
+          key,
+          client.id === target.id ? entry.server : undefined,
+        ),
+      )
     )
       return undefined;
   } catch {

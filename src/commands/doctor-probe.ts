@@ -42,7 +42,7 @@ const required = ["whoami", "remember", "recall", "forget"];
 
 export async function probeWorkspace(
   rpc: Rpc,
-  space: string,
+  approved: { namespace: string; spaceId: string; space: string },
   version: string,
 ): Promise<Failure | undefined> {
   let stage: Failure = "initialize";
@@ -67,11 +67,9 @@ export async function probeWorkspace(
     stage = "workspace identity";
     const identity = await call(rpc, "whoami", {});
     if (
-      typeof identity.namespace !== "string" ||
-      !identity.namespace.trim() ||
-      typeof identity.space_id !== "string" ||
-      !identity.space_id.trim() ||
-      (identity.space !== space && identity.space_id !== space)
+      identity.namespace !== approved.namespace ||
+      identity.space_id !== approved.spaceId ||
+      (identity.space !== approved.space && identity.space_id !== approved.space)
     )
       return stage;
 

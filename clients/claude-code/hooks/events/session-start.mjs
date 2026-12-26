@@ -6,7 +6,7 @@
  * guide to using Brain in this session. Conventions come first and are
  * recalled on their own query, so a rule every task must follow reaches the
  * session whatever the task's topic; they may use half of the budget, and the
- * standing facts the rest. A session whose recall failed gets no guide. The
+ * standing facts the rest. The guide also applies when recall is unavailable. The
  * recalled tokens are charged to the first prompt so the two stay within the
  * cap together. A recall Brain answered incompletely says so, within the
  * same share. After /clear or compaction, earlier injections count as gone.
@@ -14,6 +14,7 @@
  * shown once.
  */
 
+import { readFileSync } from "node:fs";
 import { estimateTokens, isConvention, noteRecalled } from "../memory/index.mjs";
 import { loadState, pruneStates, saveState } from "../runtime/index.mjs";
 import {
@@ -36,17 +37,19 @@ const CONVENTIONS_SHARE = 0.5;
 const conventionsQuery = (subject) =>
   `${subject}: conventions and rules every task follows: package manager, tooling, build, test and lint commands, coding rules`;
 
-/** @param {boolean} distill whether the hooks save durable facts in the background */
-export function sessionGuide(distill) {
+export function sessionGuide() {
+  const skill = readFileSync(
+    new URL("../../skills/brain-memory/SKILL.md", import.meta.url),
+    "utf8",
+  );
+  const workflow = /^## Before and after work\r?\n([\s\S]+?)^## /m.exec(skill)?.[1];
+  if (!workflow?.trim()) throw new Error("Brain memory workflow is missing");
   return [
-    'Before work, use injected Brain context for standing conventions. If it does not cover the task topic, call `recall` with `{"query": "<short topic>", "max_results": 5}`. Reuse that context until the topic changes.',
+    workflow.trim(),
     "A note's claim about the code (what exists, what is fixed, how it behaves) is a lead: check it in the code before acting on it. When the code contradicts a note, tell the user and offer to correct or `forget` it; never act on it or fix it silently. Never present a note's reason as something the user said unless the note says the user said it. When memories disagree, what the user said beats what an agent recorded, even if older; ask if unclear.",
     "If a Brain call fails or is refused, say so to the user; never report success. If a recall fails, say memory was unavailable.",
     'When the user says a memory is wrong, `forget` it and its `collapsed` ids; only if no memory already states the right fact, `remember` it with `"replaces": [those ids]` instead. Never write that earlier memories were wrong.',
-    distill
-      ? "Brain saves each session's durable facts in the background; call `remember` only when the user asks."
-      : 'After work, save with `remember` only facts that stay true for the next fresh session: conventions, where things live, decisions with their reasons. At most one or two, one self-contained sentence each, only ones recall did not return; never secrets or code. Never save this session\'s own change, a task status or a run\'s result ("fixed", "tests passed"); code and git record those.',
-  ].join(" ");
+  ].join("\n\n");
 }
 
 /**
@@ -133,7 +136,13 @@ export async function onSessionStart(input, deps) {
   });
   return contextOutput(
     "SessionStart",
-    [conventions.failed || standing.failed ? "" : sessionGuide(deps.cfg.distill), text]
+    [
+      sessionGuide(),
+      conventions.failed || standing.failed
+        ? "Session-start recall failed for at least one query or space."
+        : "",
+      text,
+    ]
       .filter(Boolean)
       .join("\n\n"),
     sessionNotice(input, deps),

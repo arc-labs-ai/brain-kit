@@ -139,6 +139,7 @@ describe("connect machine identity", () => {
 
   function fixture(status: "approved" | "denied" = "approved", keyAccepted = false) {
     const begins: Array<{ request: Begin; saved: string | undefined }> = [];
+    let claimed = false;
     const fetch = vi.fn(async (input: URL | string, init?: RequestInit) => {
       const path = new URL(input).pathname;
       if (path === BEGIN) {
@@ -158,6 +159,7 @@ describe("connect machine identity", () => {
         });
       }
       if (path === `${BEGIN}/${SESSION.session_id}/claim` && status === "approved") {
+        claimed = true;
         return Response.json({
           id: "key-fixture",
           api_key: "brain_fixture_key",
@@ -177,8 +179,12 @@ describe("connect machine identity", () => {
         });
       }
       if (path === "/v1/whoami" && (init?.method ?? "GET") === "GET") {
-        return keyAccepted
-          ? Response.json({ namespace: "fixture", space: "personal" })
+        return keyAccepted || claimed
+          ? Response.json({
+              namespace: "fixture",
+              space: "personal",
+              space_id: "018f23b9-5b80-7000-8000-000000000001",
+            })
           : new Response(null, { status: 401 });
       }
       throw new Error(`Unexpected fixture request: ${path}`);

@@ -12,6 +12,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { sessionGuide } from "../clients/claude-code/hooks/events/session-start.mjs";
+import { BRAIN_INSTRUCTIONS } from "../src/clients/instructions.js";
 import {
   bundledSkillsDir,
   installSkills,
@@ -33,6 +35,34 @@ import {
 
 const SKILLS_DIR = join(import.meta.dirname, "..", "skills");
 const INDEX = join(SKILLS_DIR, "brain-memory/references/tool-index.md");
+
+it("ships the same workflow in the plugin and CLI guidance", () => {
+  const path = "brain-memory/SKILL.md";
+  const bundled = readFileSync(join(bundledSkillsDir(), path), "utf8");
+  const plugin = readFileSync(
+    join(import.meta.dirname, "../clients/claude-code/skills", path),
+    "utf8",
+  );
+  expect(plugin).toBe(bundled);
+  const workflow = bundled
+    .split("## Before and after work\n")[1]
+    ?.split("\n## ")[0]
+    ?.trim();
+  expect(workflow).toContain("recall the task topic and project conventions separately");
+  expect(workflow).toContain("satisfies only that recall");
+  expect(workflow).toContain(
+    'For each missing part, call `recall` with\n`{"query": "<topic or project conventions>", "max_results": 5}`',
+  );
+  expect(workflow).toContain(
+    'After work, without being asked, use `remember` with `{"content": "<standalone sentence>"}`',
+  );
+  expect(workflow).toContain("durable facts a future session needs and recall missed");
+  expect(workflow).toMatch(
+    /Exclude secrets, code, your own changes,\s+task status and run results/,
+  );
+  expect(sessionGuide()).toContain(workflow);
+  expect(BRAIN_INSTRUCTIONS).toContain(workflow);
+});
 
 function skillDirs(): string[] {
   return readdirSync(SKILLS_DIR).filter((name) =>
@@ -181,6 +211,17 @@ describe("the tool index", () => {
     ].map((match) => [match[1], match[2]]);
     expect(links).toHaveLength([...body().matchAll(/^- \*\*`[a-z_0-9]+`\*\*/gm)].length);
     expect(sections.sort()).toEqual(links.sort());
+  });
+
+  it("documents workspace selection and provisioning before reconnect", () => {
+    const guide = readFileSync(
+      join(SKILLS_DIR, "brain-workspace/references/guide.md"),
+      "utf8",
+    );
+    const identity = guide.split("## `whoami`\n")[1]?.split("\n## ")[0];
+    expect(identity).toMatch(
+      /run `brain connect` and pick an existing\s+workspace in the browser handoff\. If the workspace is missing from the picker,\s+create it in the dashboard first, then rerun `brain connect` and pick it\.\s+Verify the identity again/,
+    );
   });
 
   it("requires space erasure confirmation and honors credential transport limits", () => {

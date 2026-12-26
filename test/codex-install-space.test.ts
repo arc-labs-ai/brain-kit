@@ -81,7 +81,11 @@ describe.skipIf(process.platform === "win32")("Codex install", () => {
         case "/v1/connect/config":
           return Response.json({ backend_url: remote.backendUrl, mcp_url: remote.url });
         case "/v1/whoami":
-          return Response.json({ namespace: "fixture", space: fixed.space });
+          return Response.json({
+            namespace: "fixture",
+            space: fixed.space,
+            space_id: "018f23b9-5b80-7000-8000-000000000001",
+          });
         default:
           throw new Error("Unexpected connect fixture request");
       }

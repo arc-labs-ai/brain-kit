@@ -1,16 +1,8 @@
 import { readFileSync } from "node:fs";
 import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import { codexConfigPath } from "./codex-config.js";
-import {
-  KEY_PREFIX,
-  MARKETPLACE,
-  PLUGIN,
-  SERVER_NAME,
-  ownsEntry,
-  storedConfigRemains,
-} from "./install.js";
+import { KEY_PREFIX, SERVER_NAME, claudePluginSnapshot, ownsEntry } from "./install.js";
 import { bearerOf, isRemote, readServer } from "./json.js";
-import { available } from "./run.js";
 import type { ClientTarget } from "./targets.js";
 
 /**
@@ -32,8 +24,7 @@ const NONE: KeyLocation = { kind: "none" };
  * The Brain key `target` holds, read from every place `connect` writes one:
  * a JSON client's bearer header or `BRAIN_MCP_API_KEY` env entry; Codex's
  * `http_headers.Authorization`, `bearer_token`, `env.BRAIN_MCP_API_KEY`, or an
- * environment variable its entry names; and the Claude Code plugin, whose key
- * is in the OS keychain and is reported as unreadable.
+ * environment variable its entry names; and the Claude Code plugin, through Claude Code’s native hook context.
  */
 export function installedKey(target: ClientTarget): KeyLocation {
   const writer = target.writer;
@@ -42,14 +33,20 @@ export function installedKey(target: ClientTarget): KeyLocation {
       return jsonKey(writer);
     case "codex-toml":
       return codexKey(codexConfigPath());
-    case "plugin":
-      return available(writer.bin) &&
-        storedConfigRemains(writer.bin, `${PLUGIN}@${MARKETPLACE}`)
-        ? {
-            kind: "unreadable",
-            reason: "keeps its key in the OS keychain, which disconnect cannot read",
-          }
-        : NONE;
+    case "plugin": {
+      const snapshot = claudePluginSnapshot(writer.bin);
+      if (snapshot.kind === "absent") return NONE;
+      if (snapshot.kind === "active") {
+        return { kind: "found", key: snapshot.key, backendUrl: snapshot.backendUrl };
+      }
+      return {
+        kind: "unreadable",
+        reason:
+          snapshot.kind === "unreadable"
+            ? snapshot.reason
+            : "has incomplete Brain plugin options",
+      };
+    }
   }
 }
 

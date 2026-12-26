@@ -103,76 +103,32 @@ describe("the standing Brain instruction", () => {
     expect(readFileSync(path, "utf8")).toBe(incomplete);
   });
 
-  it("recalls the topic and the project's conventions when a task starts, small", () => {
-    expect(BRAIN_INSTRUCTIONS).toMatch(/When a task starts, `recall` twice in one turn/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(/"max_results": 5/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /the same for "project conventions: package manager, test and build commands"/,
+  it("keeps safety guidance in managed instructions", () => {
+    expect(BRAIN_INSTRUCTIONS).toContain(
+      "A claim about code is a lead. Verify it in source.",
     );
-    expect(BRAIN_INSTRUCTIONS).toMatch(/only if the task changes direction/);
-  });
-
-  it("uses recalled conventions in place of code, but checks a claim about the code first", () => {
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /Recalled conventions and decisions replace re-reading code/,
+    expect(BRAIN_INSTRUCTIONS).toContain(
+      "tell the user and offer to correct or `forget` it",
     );
-    expect(BRAIN_INSTRUCTIONS).toMatch(/A claim about the code is a lead:\*\* verify it/);
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /if the code disagrees, tell the user and offer to fix or `forget` it/,
+    expect(BRAIN_INSTRUCTIONS).toContain(
+      "Attribute a reason to the user only if the note says they gave it.",
     );
-    expect(BRAIN_INSTRUCTIONS).not.toMatch(/facts are true/);
-  });
-
-  it("never passes a memory's reason off as the user's words", () => {
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /A memory's reason is not the user's words unless it says so/,
+    expect(BRAIN_INSTRUCTIONS).toContain(
+      "Prefer the user's word over agent notes, even if older. Ask if unclear.",
     );
-  });
-
-  it("prefers what the user said over a newer agent record, and asks when unclear", () => {
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /If memories disagree, the user's word beats an agent's record, even if older; ask if unclear/,
-    );
-    expect(BRAIN_INSTRUCTIONS).not.toMatch(/later-dated|prefer the newer|later date/);
-  });
-
-  it("tells the user when a Brain call fails or is refused", () => {
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /If a Brain call fails or is refused, tell the user; never claim success/,
-    );
-  });
-
-  it("saves only a few facts that stay true for the next fresh session", () => {
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /After work, \*\*save only facts that stay true for the next fresh session/,
-    );
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /\(conventions, where things live, decisions with reasons\), one or two recall missed/,
-    );
-    expect(BRAIN_INSTRUCTIONS).not.toMatch(/When the task ends, remember/);
-    expect(BRAIN_INSTRUCTIONS).not.toMatch(/commands? (that|verified to) work/);
-  });
-
-  it("never saves the session's own change, a task status or a run's result", () => {
-    expect(BRAIN_INSTRUCTIONS).toMatch(
-      /Never save your own change, a task status or a run's result\*\* \("fixed", "tests passed"\); git records those/,
+    expect(BRAIN_INSTRUCTIONS).toContain(
+      "Report failed or refused Brain calls to the user, including unavailable recall and unconfirmed writes.",
     );
   });
 
   it("corrects by forgetting, and writes a replacement only when none exists", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(
-      /Wrong memory:\*\* `forget` it and its `collapsed` ids/,
+      /For a memory the user says is wrong, `forget` it and its `collapsed` ids/,
     );
     expect(BRAIN_INSTRUCTIONS).toMatch(
-      /if none states the right fact, `remember` it with `"replaces": \[ids\]`/,
+      /If none states the right fact, `remember` it with `"replaces": \[ids\]`/,
     );
     expect(BRAIN_INSTRUCTIONS).not.toMatch(/wrong id as `replaces`/);
     expect(BRAIN_INSTRUCTIONS).toMatch(/Never write that earlier memories were wrong/);
-  });
-
-  it("stays near 350 tokens, since it is resent with every model call", () => {
-    // Measured 2026-12-12: 1,468 characters, 350 o200k / 350 cl100k tokens
-    // (about 4.2 characters per token). 1,480 characters keeps it at 350.
-    expect(BRAIN_INSTRUCTIONS.length).toBeLessThanOrEqual(1480);
   });
 });

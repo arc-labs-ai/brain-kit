@@ -1,57 +1,32 @@
-/**
- * The standing instruction that makes an agent use Brain without being asked.
- *
- * A client with no hooks recalls and remembers only when the model decides to,
- * and a skill loads only when its description matches the task. A client that
- * reads a user-level instructions file on every session gets one short block
- * there instead. The block is resent with every model call of a session, so it
- * stays near 350 tokens and carries everything a plain recall or remember
- * needs; no skill file is read for one.
- *
- * What it asks for: two small recalls when a task starts, one on the task's
- * topic and one on the project's conventions and commands, so a rule every task
- * must follow reaches a task whatever its topic. Recalled conventions and
- * decisions are used in place of re-reading code, but a recalled claim about
- * the code is a lead, checked in the code before it is acted on; when the code
- * contradicts it, the user is told and offered a correction or a forget. A
- * memory's reason is never passed off as the user's words unless the memory
- * says the user said it. When memories disagree, what the user said wins over
- * what an agent recorded, however much newer. Any Brain call that fails or is
- * refused is told to the user. It saves at most one or two facts that stay true for the next fresh
- * session (conventions, where things live, decisions with their reasons) and
- * only ones recall did not return; never the session's own change, a task
- * status or a run's result, which the code and git record. A memory the user
- * says is wrong is forgotten by id together with the near-duplicate ids recall
- * lists under `collapsed`; only when no stored memory already states the right
- * fact is a replacement remembered instead, with all those ids as the
- * `replaces` list, and never as text about earlier memories being wrong.
- *
- * The block sits between markers and is the only part of the file this module
- * writes or removes; the rest of the file is the user's.
- */
+/** The managed Brain block in the client’s user-level instructions. */
 
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { writeOwnerOnly } from "../fs/atomic.js";
 import { codexHome } from "./codex-config.js";
+import { bundledSkillsDir } from "./skills.js";
 
 const START =
   "<!-- brain:start — written by @brain-db/cli; `npx @brain-db/cli disconnect` removes it -->";
 const END = "<!-- brain:end -->";
 
+const skill = readFileSync(join(bundledSkillsDir(), "brain-memory", "SKILL.md"), "utf8");
+const workflow = /^## Before and after work\r?\n([\s\S]+?)^## /m.exec(skill)?.[1];
+if (!workflow?.trim()) throw new Error("Brain memory workflow is missing");
+
 export const BRAIN_INSTRUCTIONS = `${START}
 ## Brain memory
 
-The \`brain\` MCP server stores memory across sessions. Use it without being asked.
+Use the Brain MCP server in the connected space.
 
-- **When a task starts, \`recall\` twice in one turn:** \`{"query": "<short topic>", "max_results": 5}\`, and the same for "project conventions: package manager, test and build commands". Again only if the task changes direction.
-- **Recalled conventions and decisions replace re-reading code. A claim about the code is a lead:** verify it; if the code disagrees, tell the user and offer to fix or \`forget\` it. A memory's reason is not the user's words unless it says so.
-- If memories disagree, the user's word beats an agent's record, even if older; ask if unclear. If a Brain call fails or is refused, tell the user; never claim success.
-- After work, **save only facts that stay true for the next fresh session** (conventions, where things live, decisions with reasons), one or two recall missed: \`remember\` with \`{"content": "<one standalone sentence>"}\`. Never secrets or code.
-- **Never save your own change, a task status or a run's result** ("fixed", "tests passed"); git records those.
-- **Wrong memory:** \`forget\` it and its \`collapsed\` ids; if none states the right fact, \`remember\` it with \`"replaces": [ids]\`. Never write that earlier memories were wrong.
-- Use the connected space. Load the relevant \`brain-*\` skill for other operations or degraded recall.
+${workflow.trim()}
+
+- A claim about code is a lead. Verify it in source. If contradicted, tell the user and offer to correct or \`forget\` it.
+- Prefer the user's word over agent notes, even if older. Ask if unclear. Attribute a reason to the user only if the note says they gave it.
+- Report failed or refused Brain calls to the user, including unavailable recall and unconfirmed writes.
+- For a memory the user says is wrong, \`forget\` it and its \`collapsed\` ids. If none states the right fact, \`remember\` it with \`"replaces": [ids]\` instead. Never write that earlier memories were wrong.
+- Load the relevant \`brain-*\` skill for other operations or degraded recall.
 ${END}`;
 
 /**

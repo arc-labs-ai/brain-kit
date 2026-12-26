@@ -14,7 +14,7 @@ import { say } from "./ui.js";
 
 export type Parsed = {
   command: "connect" | "disconnect" | "doctor" | "help" | "version";
-  /** Always set for `connect`; `doctor` without one tests what is installed. */
+  /** Backend selected for connect or disconnect. */
   backendUrl: string | undefined;
   mcpUrl: string | undefined;
   selfHost: boolean;
@@ -95,6 +95,12 @@ export function parse(argv: string[]): Parsed {
       if (value === undefined) throw new UsageError(`${arg} needs a value`);
       return value;
     };
+    if (
+      first === "doctor" &&
+      !["--client", "-h", "--help", "-v", "--version"].includes(arg)
+    ) {
+      throw new UsageError(`doctor does not accept "${arg}"`);
+    }
     switch (arg) {
       case "--backend":
         parsed.backendUrl = next();
@@ -171,7 +177,8 @@ export const USAGE = `
                          (default: whatever the backend hands out)
     --self-host          run the MCP server locally instead of dialling
                          the hosted one — for self-hosting and CI
-    --client <id>        configure only this client; repeatable
+    --client <id>        select only this client; repeatable
+                         doctor supports claude-code and codex
                          (${knownIds().join(", ")})
     --key-stdin          read the key from stdin instead of opening the
                          browser — for CI and headless machines; or set
@@ -248,12 +255,7 @@ export async function main(
       process.stdout.write(`${version}\n`);
       return 0;
     case "doctor":
-      return doctor({
-        version,
-        backendUrl: parsed.backendUrl,
-        mcpUrl: parsed.mcpUrl,
-        apiKey: parsed.apiKey,
-      });
+      return doctor({ version, clients: parsed.clients });
     case "disconnect":
       return disconnect({
         clients: parsed.clients,

@@ -154,7 +154,7 @@ function nativeRun(env, command, args, input) {
       "could not save Brain plugin options",
       "cannot install plugins non-interactively",
       "configured plugin lacks",
-      "installed credential is only available inside the Brain plugin hook context",
+      "installed configuration or credential check failed",
       "remember check failed",
       "recall check failed",
       "cleanup check failed",
@@ -400,7 +400,7 @@ async function verifyInstallation(env, client, key, identity) {
       async () => {
         const result = await probeWorkspace(
           profileRpc(profile, identity, evidence),
-          space,
+          { ...identity, space },
           "local-verification",
         );
         if (result)
@@ -411,21 +411,7 @@ async function verifyInstallation(env, client, key, identity) {
     console.log(
       `PASS ${client} initialized, listed required tools and verified exact identity`,
     );
-    await step(`${client} doctor`, () =>
-      brain(
-        {
-          ...env,
-          ...(client === "claude-code"
-            ? {
-                CLAUDE_PLUGIN_OPTION_API_KEY: key,
-                CLAUDE_PLUGIN_OPTION_MCP_URL: mcp,
-                CLAUDE_PLUGIN_OPTION_BRAIN_SPACE: space,
-              }
-            : {}),
-        },
-        ["doctor"],
-      ),
-    );
+    await step(`${client} doctor`, () => brain(env, ["doctor", "--client", client]));
   } finally {
     await cleanup(`${client} disconnect and removal`, async () => {
       disconnect();
