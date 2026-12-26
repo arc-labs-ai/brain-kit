@@ -306,6 +306,10 @@ describe("editCodexToml", () => {
     expectRefusal("[mcp_servers.brain.env.NESTED]\nKEY = 'value'");
   });
 
+  it("refuses an array of tool tables before assigning tool approvals", () => {
+    expectRefusal("[[mcp_servers.brain.tools]]\nname = 'remember'\n");
+  });
+
   it("refuses an inherited env_vars value that cannot be filtered as a string array", () => {
     expectRefusal("[mcp_servers.brain]\nenv_vars = 'value'", stdio);
     expectRefusal("[mcp_servers.brain]\nenv_vars = ['OTHER', 42]", stdio);

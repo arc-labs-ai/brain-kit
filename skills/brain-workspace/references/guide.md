@@ -1,102 +1,211 @@
 # Brain workspace
 
-What to reach for when the memory tools are connected but not behaving — and
-the tools for attributing writes and reading what a query did.
+Check identity before provisioning, erasing or diagnosing an unexpected read.
+Use the [memory guide](../../brain-memory/references/guide.md) for the normal
+recall-before-work and durable-facts-after-work loop.
 
-## An empty recall is usually the wrong space
+## `whoami`
 
-Each project's memory lives in its own space inside a **namespace**. The
-connection picks the space: a space key is bound to one, and a namespace key
-names it per request with the `X-Brain-Space` header the client sends,
-creating it on first use. A recall against the wrong space returns empty
-`memories`, which reads like "nothing is stored" unless you check.
+When recall is unexpectedly empty or a workspace change is planned, call
+`whoami({})`. Verify the returned namespace and `space_id` match the project.
+A space key is bound to its space. A namespace key needs an explicit space in
+client configuration (`X-Brain-Space` on HTTP or `BRAIN_SPACE` on stdio).
+To switch namespaces or spaces, run `brain connect` and select or create the
+workspace in the browser handoff. Verify the identity again before resuming.
+If identity fails or the target is unclear, stop any write or erasure.
 
-1. `whoami` — the namespace and space this connection runs as. **First stop
-   whenever a recall is unexpectedly empty.**
-2. `space not found` — the space was never created. Call `create_space` once
-   (idempotent; it reports `created` and the space's stats), then retry.
-3. Still empty — check that writes carried a `subject` (see `brain-memory`);
-   without one, the entity and graph tools stay empty even when `recall`
-   finds the text.
-4. `space_state` with the `space_id` from `whoami` — how many memories,
-   entities, relations and sessions the space holds. Zero memories means
-   nothing was ever stored there; a figure reads `unknown` while it rebuilds.
+Sources: brain-mcp/src/server/tools/identity.ts:73,
+brain-mcp/src/server/result.ts:313, brain-kit/src/commands/connect.ts:376.
 
-`list_spaces` reads the namespace store's registry, not the spaces created with
-`create_space`. Do not use it to diagnose a space.
+## `list_spaces`
 
-## What this deployment can do
+To inspect the key-visible namespace registry, call `list_spaces({"limit":10})`.
+Pass a returned cursor as `cursor` to continue, or supply `ids` as an array
+of space IDs to narrow the list. Treat `meta.cross_shard_complete: false` as
+partial. This registry can omit spaces provisioned by `create_space`. Use
+`whoami` for the bound space and avoid inferring absence from a failed or
+empty listing.
 
-- `capabilities` — limits, enabled extractor tiers, what this deployment
-  supports. Check before assuming a feature exists.
-- `llm_credential_status` — whether a provider key is registered, and for
-  which provider. Extraction depends on it; without one, writes are refused.
-- `verify_llm_credential` — re-checks the registered key with the provider.
-  Use when extraction has stopped working and the key is the suspect.
-- `put_llm_credential` — registers a key, taking the **name** of an
-  environment variable, never the key itself. Registration needs a
-  confidential connection; a `501` means the deployment cannot accept it.
-- `delete_llm_credential` — removes the key; every later write is refused
-  until one is registered again. Confirm with the user first.
+Source: brain-mcp/src/server/tools/workspace.ts:112.
 
-## Sessions
+## `create_space`
 
-A session is recorded on each write and counted in the session's
-`memory_count`. It does not separate memories on the read surface:
-`list_memories`, `recall`, `graph`, `list_statements` and `inspect_memory`
-take no session and answer from the caller's own space only.
+When the intended space is missing and the user wants it provisioned, call
+`create_space({})` with the intended connection. Optional `metadata` is an
+opaque, write-only string. The call ensures the space addressed by the
+credential and client configuration exists. To choose a different workspace,
+use the browser handoff. Retry the original operation after provisioning is
+confirmed. On permission or plan-limit refusal, stop and report the blocker.
 
-| | |
+Source: brain-mcp/src/server/tools/workspace.ts:170.
+
+## `space_state`
+
+To check counts and stored bytes, call
+`space_state({"space":"<space_id>","view":"state"})` with the ID from
+`whoami`. Use `"view":"status"` for the settlement frontier and write
+failures. An `unknown` figure is rebuilding. On refusal, report state
+unavailable and check the connection and ID before drawing conclusions.
+
+Source: brain-mcp/src/server/tools/workspace.ts:136.
+
+## `delete_space`
+
+For an explicit request to erase a whole workspace, call `whoami({})`, show
+the resolved `space_id` to the user, and ask them to confirm that exact
+space and irreversible erasure. Stop without calling `delete_space` if
+confirmation is missing, if the ID is missing, or if the IDs differ. After
+confirmation call `delete_space({"confirm_space_id":"<confirmed space_id>"})`.
+The server checks the ID against the credential. A mismatch or an exact-space
+refusal deletes nothing. On timeout or any unconfirmed outcome, report that
+erasure is unconfirmed and check state before considering another call.
+For individual memories, use the memory guide's `forget` section.
+Subject-level erasure is outside the MCP surface.
+
+Source: brain-mcp/src/server/tools/workspace.ts:197.
+
+## `capabilities`
+
+Before relying on a deployment limit or extractor tier, call
+`capabilities({})`. For request or space quota failures, use the error
+guidance below. If the call fails or omits a limit, treat the limit as unknown.
+
+Source: brain-mcp/src/server/tools/identity.ts:95.
+
+## `llm_credential_status`
+
+When diagnosing extraction or a missing provider key, call
+`llm_credential_status({})` on HTTP or stdio. The response reports provider
+and model when configured and never returns the key. Call
+`llm_credential_status({"defaults":true})` for the deployment defaults by
+provider. A failed status call
+leaves configuration unknown. A missing key needs workspace admin action.
+
+Source: brain-mcp/src/server/tools/identity.ts:115.
+
+## `verify_llm_credential`
+
+When an installed key may be stale, call `verify_llm_credential({})` on
+HTTP or stdio. If verification fails, distinguish a temporary broker failure
+from a provider rejection and follow the returned retry guidance. Ask the
+admin to check the provider configuration on rejection.
+
+Source: brain-mcp/src/server/tools/identity.ts:142.
+
+## `put_llm_credential`
+
+To configure or replace an authorized workspace's key, use stdio only. Call
+`put_llm_credential({"provider":"openai","model":"gpt-4o-mini","api_key_env":"OPENAI_API_KEY"})`
+with the selected provider (`openai` or `anthropic`), its model and the
+variable name. Set the secret in the environment of the client-launched MCP
+process. Never paste the key into tool arguments or chat. On HTTP, stop and
+use the dashboard's provider settings or a user-controlled stdio connection.
+For a missing variable, ask the user to configure it and restart the client.
+On provider or deployment refusal, report the error and leave the operation
+unconfirmed.
+
+Source: brain-mcp/src/server/tools/identity.ts:166.
+
+## `delete_llm_credential`
+
+To remove a compromised provider key with user confirmation, use stdio only
+and call `delete_llm_credential({})`. Removing it blocks writes that require
+the provider key until a replacement is configured. On HTTP, stop and use
+a user-controlled stdio connection. On refusal, cancellation or timeout,
+report removal as unconfirmed and check status.
+
+Source: brain-mcp/src/server/tools/identity.ts:166.
+
+## `create_session`
+
+To attribute writes to a run, call
+`create_session({"session_id":123,"title":"Project review"})` with a stable
+nonnegative safe integer and optional title. Reusing an ID keeps the existing
+session. If creation fails, check the ID and workspace before attributing writes.
+
+Source: brain-mcp/src/server/tools/workspace.ts:26.
+
+## `list_sessions`
+
+To inspect a run, call `list_sessions({"session_id":123})`. To page through
+sessions by recent activity, call `list_sessions({"limit":10})` and pass
+the returned cursor as `cursor` for the next page. Keep paging arguments out
+of the single-ID call. If a read fails, report the session as unverified.
+
+Source: brain-mcp/src/server/tools/workspace.ts:53.
+
+## `delete_session`
+
+For an authorized retirement, call
+`delete_session({"session_id":123})`. Use `"hard":true` only for confirmed
+erasure. A created space refuses this operation. Stop on refusal and report
+that the session was left in place.
+
+Source: brain-mcp/src/server/tools/workspace.ts:89.
+
+## `subscribe_events`
+
+To observe settlement or lifecycle changes for a write, call
+`subscribe_events({"memories":["<memory_id>"],"max_events":20,"wait_ms":1000})`.
+Resume with the returned `final_cursor` unchanged as `from_cursor`. The
+limits are 1–500 events and 100–30,000 ms. A quiet slice establishes only
+that no matching event arrived during the wait. Report lagged ranges as gaps.
+On refusal or an expired task deadline, stop and report unconfirmed settlement.
+
+Source: brain-mcp/src/server/tools/workspace.ts:244.
+
+## `explain_query`
+
+To inspect a query plan and estimated cost before running it, call
+`explain_query({"text":"<query>","limit":10})`. If planning fails, correct
+invalid inputs or report that the plan is unavailable.
+
+Source: brain-mcp/src/server/tools/query.ts:58.
+
+## `trace_query`
+
+To measure a namespace-store query, call
+`trace_query({"text":"<query>","limit":10})`. For a space recall, use the
+memory guide's `recall` call with `include_trace: true`. If the trace fails,
+report that timing is unavailable.
+
+Source: brain-mcp/src/server/tools/query.ts:82.
+
+## Quota and errors
+
+Read MCP `isError` and the returned `code`, `retry`, `fix` and
+`trace_id` lines when present. Honor the server's quoted wait, derived from
+`Retry-After`. Keep retries within the task deadline. Before repeating a
+write with an uncertain outcome, read state to check whether it landed.
+Report the trace ID when escalating a failure and keep credentials private.
+
+| Code | Meaning and action |
 |---|---|
-| `create_session` | provision one to attribute writes to |
-| `list_sessions` | sessions in this space, newest activity first |
-| `delete_session` | refused on a space (`SESSION_DELETE is not supported on an exact space`) |
+| `rate_limited` or HTTP 429 | Request allowance exhausted. Wait as instructed and spread out later calls. Tell the user memory was unavailable for the refused step. |
+| `space.limit_reached` | Namespace space quota reached. Use an existing space or ask an admin to raise the limit. |
+| `unauthorized`, `auth.invalid_key` | Caller key rejected. Refresh the client credential through the user or admin. |
+| `auth.missing_key` | Gateway received no key. Check authorization forwarding with the operator. |
+| `forbidden`, `auth.forbidden` | Key lacks permission or workspace access. Check identity and ask an admin to verify the grant. |
+| `scope.space_required` | Namespace key has no selected space. Set the intended space in the client. |
+| `scope.space_forbidden` | Space selection conflicts with the bound key. Remove or correct the client setting. |
+| `scope.space_invalid` | Space setting has an invalid ID or slug. Correct it in the client. |
+| `space.not_found` or an explicit space-not-found detail | The addressed space is missing. Verify intent before provisioning. |
+| `not_found`, `resource.not_found` | Record absent in this workspace. Check the ID and connection. |
+| `bad_request`, `request.malformed`, `validation.failed` | Arguments rejected. Fix the reported field or stop if the operation is unsupported in this space. |
+| `request.unsupported_media` | Request content type rejected. Report the client or deployment issue. |
+| `conflict`, `resource.conflict` | Request conflicts with current state. Read state before changing the request. |
+| `idempotency.conflict` | Same idempotency key used for different parameters. Stop and reconcile the original request before trying again. |
+| `llm_credential.missing` | Provider key missing. Ask the admin to configure it in dashboard Settings → Providers. |
+| `llm_credential.unavailable` | Broker temporarily unavailable. Follow retry guidance. |
+| `auth.unavailable`, `engine.unavailable`, `server.overloaded` | Auth store or engine unavailable, or gateway shedding load. Back off and follow retry guidance. |
+| `server.timeout` or HTTP 504 | Result uncertain. Check state before repeating a write. |
+| HTTP 502 without a code | Backend unreachable. Ask the operator to check backend configuration and availability. |
+| `not_implemented` | Deployment lacks the capability. Ask the operator to check configuration. |
+| `engine.error`, `upstream.error`, `server.error` | Backend failure. Follow retry guidance and escalate a repeat with the trace ID. |
+| `internal` | Unclassified edge fault. Escalate with the trace ID. |
 
-Create one when you need to count or trace writes for a project or run. A
-session is not a way to list or recall that run's memories back. A run with
-nothing to separate should omit the session.
+For unknown codes and MCP validation failures, follow the response's retry
+guidance and report the code or error. If a destructive call was refused or
+cancelled, report that outcome directly.
 
-Choose a stable identifier from the work at hand — a project, folder or task
-name — and derive an integer with SHA-256: read the first 13 hex digits as an
-integer. A salted or per-process hash is wrong because it changes across runs.
-The id is an integer accepted through 2^53-1 and rejected above it. Reusing it
-is idempotent: `create_session` returns `created: false` and keeps the existing
-session. Put the human-readable name in `title`; the id carries no name.
-
-`brain-kit` → first 13 hex digits of `SHA-256("brain-kit")`, read as an integer: `2262280137980493`
-
-## Refused on a space
-
-`delete_session`, `delete_space` and `encode_vector` are refused with
-`<OP> is not supported on an exact space`, and `recall` with
-`scope: "namespace"` is refused (`recall requires exactly one space`). Do not
-retry; tell the user what was not done. In particular, a space cannot be
-erased from here: say that nothing was deleted.
-
-## Durable now, derived later
-
-`remember` acknowledges after the memory is durable and recallable by text.
-The entities, statements and edges are derived shortly after, so a name
-resolved immediately can return `not_found` and then resolve. Timing varies
-with load and the provider: wait on events, not a fixed delay. Space writes
-run the extractor only, so expect few `stage_completed` events per write.
-
-`subscribe_events` reports those stages. Pass the memory id to watch one write
-rather than the whole space. When polling, `from_lsn` re-delivers the event it
-names rather than resuming after it, so each poll sees one duplicate; the
-`sessions` filter does not filter at all, while `memories` works.
-
-## Why a query did that
-
-- `explain_query` — the plan Brain **would** use for this space, and what it
-  expects to cost. No execution. Use it when a recall returns something
-  surprising.
-- `trace_query` — runs a query and reports stage costs, but against the
-  namespace store, not the space. Do not rely on it for a space; use
-  `recall` with `include_trace: true` to see one recall's pipeline.
-
-## Standing instructions
-
-`materialize_directives` reads the namespace store, not the space, so it does
-not see a space's directives. Read them with `list_statements` filtered to the
-`directive` kind (see `brain-knowledge`).
+Sources: brain-mcp/src/server/result.ts:144, :466 and :538.

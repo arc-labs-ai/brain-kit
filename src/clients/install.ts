@@ -275,61 +275,57 @@ function viaJson(
   }
 }
 
-/**
- * Install the Claude Code plugin, which carries the MCP server AND the skill,
- * and put the credential in the OS keychain.
- *
- * Three steps, and each one has a reason it is not simpler:
- *
- * 1. **Remove our own shadowing server first.** A user-scoped MCP server
- *    shadows a plugin's server of the same name, so an older install of
- *    `@brain-db/mcp init` leaves the plugin healthy-looking and inert. Only a
- *    server that matches OUR signature is removed — a `brain` server someone
- *    else wrote is theirs, and is reported rather than deleted.
- * 2. **Point the marketplace at the right source** ({@link pluginSource}):
- *    this checkout when the CLI runs from one, else the published repository.
- *    Our other source under the same name is replaced; a foreign one is
- *    refused.
- * 3. **`--config` for the credential**, which stores a `sensitive` value the
- *    way the interactive flow does: in the keychain, not in a file.
- */
+/** Configure the user-scoped Claude Code plugin for the approved workspace. */
 function viaPlugin(target: ClientTarget, bin: string, spec: ServerSpec): Outcome {
+  const fail = (detail: string): Outcome => ({
+    client: target,
+    status: "failed",
+    detail,
+  });
+  if (spec.transport !== "http" || !spec.space) {
+    return fail(
+      "Claude Code requires a Brain MCP HTTP endpoint and an approved space. Reconnect and select a space.",
+    );
+  }
   if (!available(bin)) {
-    return {
-      client: target,
-      status: "failed",
-      detail: `\`${bin}\` is not on PATH. Install Claude Code, or skip it with --client.`,
-    };
+    return fail(
+      `\`${bin}\` is not on PATH. Install Claude Code, or skip it with --client.`,
+    );
   }
 
-  const shadow = clearShadowingServer(bin, spec.name, spec);
-  if (shadow === "foreign") {
-    return {
-      client: target,
-      status: "failed",
-      detail: `a server called "${spec.name}" already exists here and is not one of ours — it would shadow the plugin. Remove or rename it, then run connect again.`,
-    };
+  const existing = run(bin, ["mcp", "get", spec.name], { timeoutMs: 30_000 });
+  if (existing.code === 0) {
+    return fail(
+      `a standalone MCP server called "${spec.name}" already exists. Rename it, then run connect again.`,
+    );
+  }
+  const absent = `No MCP server named "${spec.name}".`;
+  if (
+    existing.code !== 1 ||
+    existing.timedOut ||
+    ![existing.stdout, existing.stderr].some((output) =>
+      output.trimStart().startsWith(absent),
+    )
+  ) {
+    return fail(
+      "could not check Claude Code for a conflicting MCP entry. Check `claude mcp get brain`, then run connect again.",
+    );
   }
 
   const source = pluginSource();
-  const marketplace = ensureMarketplace(bin, source);
-  if ("failure" in marketplace) {
-    return { client: target, status: "failed", detail: marketplace.failure };
-  }
+  const marketplaceFailure = ensureMarketplace(bin, source);
+  if (marketplaceFailure) return fail(marketplaceFailure);
 
   const id = `${PLUGIN}@${MARKETPLACE}`;
 
-  // Install carries NO secret on its command line. A required option left
-  // unset is reported and does not block the install, which is what makes the
-  // two-step possible.
-  const installed = run(bin, ["plugin", "install", id, "--json"]);
+  const installed = run(bin, ["plugin", "install", id, "--scope", "user", "--json"]);
   if (installed.code !== 0) {
     return {
       client: target,
       status: "failed",
       detail: looksUnsupported(installed)
         ? "this version of Claude Code cannot install plugins non-interactively — update it, then run connect again"
-        : reasonFrom(installed),
+        : "could not install the Brain plugin. Check Claude Code’s plugin settings and run connect again.",
     };
   }
 
@@ -353,11 +349,7 @@ function viaPlugin(target: ClientTarget, bin: string, spec: ServerSpec): Outcome
   }
 
   const notes = [stored.detail];
-  if (marketplace.note) notes.push(marketplace.note);
   if (refreshed.kind === "updated") notes.push(refreshed.detail);
-  if (shadow === "removed") {
-    notes.push("removed the old server that was shadowing it");
-  }
   return {
     client: target,
     status: "configured",
@@ -389,16 +381,19 @@ function refreshPlugin(bin: string, id: string): Refresh {
       kind: "failed",
       detail: fetched.timedOut
         ? `refreshing the ${MARKETPLACE} marketplace timed out — check your network, then run connect again`
-        : `could not refresh the ${MARKETPLACE} marketplace: ${reasonFrom(fetched)}`,
+        : `could not refresh the ${MARKETPLACE} marketplace. Check its source and run connect again.`,
     };
   }
-  const updated = run(bin, ["plugin", "update", id, "--json"], { timeoutMs: 120_000 });
+  const updated = run(bin, ["plugin", "update", id, "--scope", "user", "--json"], {
+    timeoutMs: 120_000,
+  });
   const answer = jsonFrom(updated);
   const outcome = isRecord(answer) ? answer.updateOutcome : undefined;
   if (updated.code !== 0) {
     return {
       kind: "failed",
-      detail: `could not update the installed Brain plugin: ${reasonFrom(updated)}`,
+      detail:
+        "could not update the installed Brain plugin. Check Claude Code’s plugin settings and run connect again.",
     };
   }
   if (outcome === "updated" && isRecord(answer)) {
@@ -412,53 +407,28 @@ function refreshPlugin(bin: string, id: string): Refresh {
   return { kind: "current" };
 }
 
-/**
- * Hand the plugin its credential.
- *
- * **Over stdin, not on the command line.** `--config api_key=…` works and was
- * the first implementation, but a process's arguments are readable by every
- * other process on the machine — `ps` shows them — and they land in audit logs
- * and process accounting. A credential has no business being an argv entry
- * when the tool offers a way to pipe it.
- *
- * Falls back to `--config` on a version without `--values-stdin`, because a
- * working install with a brief argv exposure beats no install at all — and it
- * says which path it took, so the trade is visible rather than silent.
- */
+/** Send workspace options through stdin to Claude Code's option store. */
 function storePluginConfig(
   bin: string,
   id: string,
-  spec: ServerSpec,
+  spec: Extract<ServerSpec, { transport: "http" }>,
 ): { status: "configured" | "failed"; detail: string } {
-  const config = pluginConfig(spec);
-  const values = JSON.stringify(config);
-  const failureDetail =
-    "could not save Brain plugin options; check the installed Claude Code version and run connect again";
-
-  const piped = run(bin, ["plugin", "configure", id, "--values-stdin"], {
+  const values = JSON.stringify({
+    api_key: spec.apiKey,
+    brain_url: spec.backendUrl,
+    mcp_url: spec.url,
+    brain_space: spec.space,
+  });
+  const saved = run(bin, ["plugin", "configure", id, "--values-stdin"], {
     input: `${values}\n`,
   });
-  if (piped.code === 0) {
-    return { status: "configured", detail: "key in your keychain" };
-  }
-  if (!looksUnsupported(piped)) {
-    return { status: "failed", detail: failureDetail };
-  }
-
-  const viaArgs = run(bin, [
-    "plugin",
-    "install",
-    id,
-    ...Object.entries(config).flatMap(([key, value]) => ["--config", `${key}=${value}`]),
-    "--json",
-  ]);
-  return viaArgs.code === 0
-    ? {
-        status: "configured",
+  return saved.code === 0
+    ? { status: "configured", detail: "workspace options saved" }
+    : {
+        status: "failed",
         detail:
-          "key in your keychain (passed as an argument — this Claude Code is too old to take it on stdin)",
-      }
-    : { status: "failed", detail: failureDetail };
+          "could not save Brain plugin options; check the installed Claude Code version and run connect again",
+      };
 }
 
 /**
@@ -485,13 +455,7 @@ export function activePluginFolder(
   );
 }
 
-/**
- * What the installed plugin lacks for a per-install Brain space, or
- * `undefined` when it has it. The CLI hands the plugin its granted space
- * through the `brain_space` option, so the manifest must declare that option
- * and pass it to the MCP server as `CLAUDE_PLUGIN_OPTION_BRAIN_SPACE`; Claude
- * Code exports it to the hooks itself.
- */
+/** Verify the active plugin can use the approved HTTP workspace. */
 function missingPluginSpace(bin: string, id: string): string | undefined {
   const folder = activePluginFolder(bin, id);
   if (!folder) return "the installed plugin could not be found in `claude plugin list`";
@@ -504,15 +468,26 @@ function missingPluginSpace(bin: string, id: string): string | undefined {
   }
   const declared = isRecord(manifest) ? manifest : {};
   const userConfig = isRecord(declared.userConfig) ? declared.userConfig : {};
-  const option = userConfig.brain_space;
-  if (!isRecord(option) || option.type !== "string") {
-    return `its manifest ${path} declares no \`brain_space\` option`;
+  for (const name of ["api_key", "brain_space", "mcp_url", "brain_url"]) {
+    const option = userConfig[name];
+    if (
+      !isRecord(option) ||
+      option.type !== "string" ||
+      (name === "api_key" && option.sensitive !== true)
+    ) {
+      return `its manifest ${path} lacks the required \`${name}\` option`;
+    }
   }
   const servers = isRecord(declared.mcpServers) ? declared.mcpServers : {};
   const server = isRecord(servers.brain) ? servers.brain : {};
-  const env = isRecord(server.env) ? server.env : {};
-  if (env.CLAUDE_PLUGIN_OPTION_BRAIN_SPACE !== "${user_config.brain_space}") {
-    return `its manifest ${path} does not pass \`brain_space\` to the brain MCP server as CLAUDE_PLUGIN_OPTION_BRAIN_SPACE`;
+  const headers = isRecord(server.headers) ? server.headers : {};
+  if (
+    server.type !== "http" ||
+    server.url !== "${user_config.mcp_url}" ||
+    headers.Authorization !== "Bearer ${user_config.api_key}" ||
+    headers["X-Brain-Space"] !== "${user_config.brain_space}"
+  ) {
+    return `its manifest ${path} does not bind the HTTP endpoint, credential and space to the Brain MCP server`;
   }
   return undefined;
 }
@@ -525,169 +500,32 @@ function pluginSpaceRemedy(missing: string, source: PluginSource): string {
     : `${what}. This checkout's plugin (${source.path}/clients/claude-code) lacks it — update the checkout, then run connect again`;
 }
 
-/**
- * The plugin options carry the key, backend URL and the space the key is
- * bound to, which the memory hooks and the MCP launcher both address. An empty
- * space option routes by project folder, which only a namespace key serves.
- *
- * `brain_url` is the only endpoint the plugin knows. Its memory hooks call
- * that gateway directly, and its MCP server is brain-mcp on stdio pointed at
- * the same gateway, so the two cannot reach different Brains. The URL is the
- * backend this install was granted against; with `--local` that is
- * `http://127.0.0.1:8080`.
- */
-function pluginConfig(spec: ServerSpec): Record<string, string> {
-  return spec.transport === "http"
-    ? { api_key: spec.apiKey, brain_url: spec.backendUrl, brain_space: spec.space ?? "" }
-    : {
-        api_key: spec.env.BRAIN_MCP_API_KEY ?? "",
-        brain_url: spec.env.BRAIN_MCP_BACKEND_URL ?? "",
-        brain_space: spec.env.BRAIN_SPACE ?? "",
-      };
-}
-
-/**
- * Remove a user-scoped MCP server that would shadow the plugin.
- *
- * Returns what it found: `none`, `removed` (it was ours), or `foreign` (it was
- * not, and deleting someone else's configuration is not this tool's call).
- */
-function clearShadowingServer(
-  bin: string,
-  name: string,
-  spec: ServerSpec,
-): "none" | "removed" | "foreign" {
-  const listed = run(bin, ["mcp", "list", "--json"], { timeoutMs: 30_000 });
-  const entry = findServer(jsonFrom(listed), name);
-  if (!entry) return "none";
-  if (!isOurs(entry, spec)) return "foreign";
-  const removed = run(bin, ["mcp", "remove", name, "-s", "user"], {
-    timeoutMs: 20_000,
-  });
-  return removed.code === 0 ? "removed" : "foreign";
-}
-
-/**
- * A server as another client's `--json` output describes it.
- *
- * Everything optional, because this is a shape *they* control: the point of
- * naming it is to state which fields we read, so a missing one is a narrowing
- * failure here rather than an `undefined` surfacing later as a wrong decision
- * about whether to delete somebody's configuration.
- */
-type ListedServer = {
-  readonly command?: string;
-  readonly args?: readonly string[];
-  readonly url?: string;
-};
-
-/** Either `{ "<name>": {…} }` or `{ servers: { "<name>": {…} } }`. */
-type ServerListing = {
-  readonly servers?: Readonly<Record<string, unknown>>;
-} & Readonly<Record<string, unknown>>;
-
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function asListedServer(value: unknown): ListedServer | undefined {
-  if (!isRecord(value)) return undefined;
-  const command = typeof value.command === "string" ? value.command : undefined;
-  const args = Array.isArray(value.args)
-    ? value.args.filter((a): a is string => typeof a === "string")
-    : undefined;
-  const url = typeof value.url === "string" ? value.url : undefined;
-  return { command, args, url };
-}
-
-/** The named server out of a client's `--json` listing. */
-function findServer(parsed: unknown, name: string): ListedServer | undefined {
-  if (!isRecord(parsed)) return undefined;
-  const listing = parsed as ServerListing;
-  const servers = isRecord(listing.servers) ? listing.servers : listing;
-  return asListedServer(servers[name]);
-}
-
-/**
- * Whether a server entry is one this tool wrote.
- *
- * Matched on the package it runs, not on its name. The name is how a collision
- * happens in the first place, so it cannot also be the evidence of ownership —
- * and getting this wrong in the permissive direction means deleting a server
- * somebody else configured.
- */
-function isOurs(entry: ListedServer | undefined, spec: ServerSpec): boolean {
-  if (!entry) return false;
-  // A remote server is ours when it points at the endpoint we are installing.
-  // Checked against the resolved spec rather than a compiled-in hostname, so a
-  // developer's own deployment is recognised as theirs instead of being
-  // reported as a stranger's server they have to go and delete by hand.
-  if (entry.url && spec.transport === "http") {
-    return entry.url.replace(/\/+$/, "") === spec.url.replace(/\/+$/, "");
-  }
-  const text = [entry.command ?? "", ...(entry.args ?? [])].join(" ");
-  return text.includes(SERVER_PACKAGE);
-}
-
-/**
- * Make sure the marketplace is registered from `source`.
- *
- * Absent: added. Registered from our other source: removed and re-added from
- * `source`. Registered from anywhere else: refused, because removal would
- * uninstall that marketplace's plugins and delete their stored options.
- * Registration is read from `marketplace list --json`, never inferred from
- * the wording of an `add` failure.
- */
-function ensureMarketplace(
-  bin: string,
-  source: PluginSource,
-): { failure: string } | { note: string | undefined } {
+/** Use the configured Brain source without removing any marketplace registration. */
+function ensureMarketplace(bin: string, source: PluginSource): string | undefined {
   const state = findMarketplace(bin, MARKETPLACE);
   const wanted = sourceArgument(source);
-
-  if (
-    state.kind === "ours" &&
-    state.where !== undefined &&
-    isSameSource(state.where, source)
-  ) {
-    return { note: undefined };
+  if (state === undefined) {
+    return "could not read Claude Code’s marketplace list. Check `claude plugin marketplace list --json`, then run connect again.";
   }
-
-  if (state.kind === "foreign") {
-    // `marketplace remove` uninstalls the plugins from it and deletes their
-    // stored options, so a marketplace that is not ours is never re-pointed.
-    const origin = state.where ? `from ${state.where}` : "from an unknown source";
-    return {
-      failure: `a marketplace called "${MARKETPLACE}" is already registered ${origin}. Re-pointing it would uninstall its plugins and delete their stored options, so it is left alone — remove it yourself (\`${bin} plugin marketplace remove ${MARKETPLACE}\`) if you want ${wanted}.`,
-    };
-  }
-
-  // Ours, from the other source (the GitHub repository or a brain-kit
-  // checkout). Removing it uninstalls the Brain plugin and its options; the
-  // install and configure steps that follow put both back from `source`.
-  let note: string | undefined;
-  if (state.kind === "ours") {
-    const removed = run(bin, ["plugin", "marketplace", "remove", MARKETPLACE], {
-      timeoutMs: 60_000,
-    });
-    if (removed.code !== 0) {
-      return {
-        failure: `could not switch the ${MARKETPLACE} marketplace from ${state.where ?? "its old source"} to ${wanted}: ${reasonFrom(removed)}`,
-      };
+  if (state.kind !== "absent") {
+    if (state.kind === "ours" && state.where && isSameSource(state.where, source)) {
+      return undefined;
     }
-    note = `switched the ${MARKETPLACE} marketplace from ${state.where ?? "its old source"} to ${wanted}`;
+    return `a marketplace called "${MARKETPLACE}" is already registered ${state.where ? `from ${state.where}` : "from an unknown source"}. Resolve the marketplace conflict in Claude Code, then run connect again.`;
   }
 
   const added = run(bin, ["plugin", "marketplace", "add", wanted], {
     timeoutMs: 120_000,
   });
-  if (added.code === 0) return { note };
+  if (added.code === 0) return undefined;
   if (added.timedOut) {
-    return {
-      failure: `adding the ${MARKETPLACE} marketplace timed out — check your network, or add it yourself with \`${bin} plugin marketplace add ${wanted}\``,
-    };
+    return `adding the ${MARKETPLACE} marketplace timed out — check your network, or add it yourself with \`${bin} plugin marketplace add ${wanted}\``;
   }
-  return { failure: reasonFrom(added) };
+  return `could not add the ${MARKETPLACE} marketplace. Check \`${bin} plugin marketplace add ${wanted}\` and run connect again.`;
 }
 
 /**
@@ -703,17 +541,12 @@ export type MarketplaceState = {
 };
 
 /** Whether `name` is registered, and whether it points at our source. */
-function findMarketplace(bin: string, name: string): MarketplaceState {
+function findMarketplace(bin: string, name: string): MarketplaceState | undefined {
   const listed = run(bin, ["plugin", "marketplace", "list", "--json"], {
     timeoutMs: 30_000,
   });
   const parsed = jsonFrom(listed);
-  if (!Array.isArray(parsed)) {
-    // Cannot tell. Treat as absent and let `add` decide — it refuses a
-    // duplicate name, which is a safe failure. Guessing "foreign" here would
-    // refuse to install on every machine whose CLI predates `--json`.
-    return { kind: "absent", where: undefined };
-  }
+  if (listed.code !== 0 || !Array.isArray(parsed)) return undefined;
   const entry = parsed.find(
     (m): m is Record<string, unknown> =>
       typeof m === "object" && m !== null && (m as { name?: unknown }).name === name,
@@ -736,7 +569,7 @@ function findMarketplace(bin: string, name: string): MarketplaceState {
 
 /** Where the Claude Code marketplace we install from currently points. */
 export function marketplaceState(bin: string): MarketplaceState {
-  return findMarketplace(bin, MARKETPLACE);
+  return findMarketplace(bin, MARKETPLACE) ?? { kind: "foreign", where: undefined };
 }
 
 /** What `target` currently has configured, for `doctor`. */

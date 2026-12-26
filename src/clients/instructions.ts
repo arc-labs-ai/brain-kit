@@ -30,9 +30,10 @@
  * writes or removes; the rest of the file is the user's.
  */
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { writeOwnerOnly } from "../fs/atomic.js";
 import { codexHome } from "./codex-config.js";
 
 const START =
@@ -42,21 +43,22 @@ const END = "<!-- brain:end -->";
 export const BRAIN_INSTRUCTIONS = `${START}
 ## Brain memory
 
-The \`brain\` MCP server is this user's memory across sessions. Use it without being asked.
+The \`brain\` MCP server stores memory across sessions. Use it without being asked.
 
 - **When a task starts, \`recall\` twice in one turn:** \`{"query": "<short topic>", "max_results": 5}\`, and the same for "project conventions: package manager, test and build commands". Again only if the task changes direction.
 - **Recalled conventions and decisions replace re-reading code. A claim about the code is a lead:** verify it; if the code disagrees, tell the user and offer to fix or \`forget\` it. A memory's reason is not the user's words unless it says so.
 - If memories disagree, the user's word beats an agent's record, even if older; ask if unclear. If a Brain call fails or is refused, tell the user; never claim success.
-- **Save only facts that stay true for the next fresh session** (conventions, where things live, decisions with reasons), one or two recall missed: \`remember\` with \`{"content": "<one standalone sentence>"}\`. Never secrets or code.
+- After work, **save only facts that stay true for the next fresh session** (conventions, where things live, decisions with reasons), one or two recall missed: \`remember\` with \`{"content": "<one standalone sentence>"}\`. Never secrets or code.
 - **Never save your own change, a task status or a run's result** ("fixed", "tests passed"); git records those.
 - **Wrong memory:** \`forget\` it and its \`collapsed\` ids; if none states the right fact, \`remember\` it with \`"replaces": [ids]\`. Never write that earlier memories were wrong.
-- Never pass a space. Load a \`brain-*\` skill only for statements, entities, schema or workspace.
+- Use the connected space. Load the relevant \`brain-*\` skill for other operations or degraded recall.
 ${END}`;
 
 /**
  * The user-level instructions file each client reads on every session, by
  * client id. Codex reads `AGENTS.override.md` in place of `AGENTS.md` when it
  * exists, so the block goes where Codex will read it.
+ * https://learn.chatgpt.com/docs/agent-configuration/agents-md
  */
 export function instructionsFile(clientId: string): string | undefined {
   switch (clientId) {
@@ -82,15 +84,16 @@ export type InstructionResult = {
   detail: string;
 };
 
-/** `text` with the Brain block removed, and whether there was one. */
-function withoutBlock(text: string): { rest: string; found: boolean } {
+function blockRange(text: string): [number, number] | undefined {
   const start = text.indexOf(START);
-  const end = text.indexOf(END, start);
-  if (start < 0 || end < 0) return { rest: text, found: false };
-  const before = text.slice(0, start).replace(/\n+$/, "");
-  const after = text.slice(end + END.length).replace(/^\n+/, "");
-  const rest = before && after ? `${before}\n\n${after}` : before || after;
-  return { rest, found: true };
+  if (start < 0) return undefined;
+  const end = text.indexOf(END, start + START.length);
+  if (end < 0 || text.indexOf(START, start + START.length) >= 0) {
+    throw Object.assign(new Error("Invalid Brain instructions block"), {
+      code: "EINVAL",
+    });
+  }
+  return [start, end + END.length];
 }
 
 function read(path: string): string | undefined {
@@ -105,10 +108,13 @@ function read(path: string): string | undefined {
 /** Add or refresh the Brain block in `path`, keeping everything else. */
 export function installInstructions(path: string, dryRun: boolean): InstructionResult {
   try {
-    const current = read(path);
-    const { rest, found } = withoutBlock(current ?? "");
-    const body = rest.replace(/\n+$/, "");
-    const next = `${body ? `${body}\n\n` : ""}${BRAIN_INSTRUCTIONS}\n`;
+    const current = read(path) ?? "";
+    const block = blockRange(current);
+    const separator =
+      !current || current.endsWith("\n\n") ? "" : current.endsWith("\n") ? "\n" : "\n\n";
+    const next = block
+      ? current.slice(0, block[0]) + BRAIN_INSTRUCTIONS + current.slice(block[1])
+      : `${current + separator + BRAIN_INSTRUCTIONS}\n`;
     if (current === next) {
       return {
         path,
@@ -116,19 +122,18 @@ export function installInstructions(path: string, dryRun: boolean): InstructionR
         detail: `${path} already carries the Brain block`,
       };
     }
-    const verb = found ? "update" : "add";
+    const verb = block ? "update" : "add";
     if (dryRun)
       return {
         path,
         status: "skipped",
         detail: `would ${verb} the Brain block in ${path}`,
       };
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, next);
+    writeOwnerOnly(path, next);
     return {
       path,
-      status: found ? "updated" : "installed",
-      detail: `${found ? "updated" : "added"} the Brain block in ${path}`,
+      status: block ? "updated" : "installed",
+      detail: `${block ? "updated" : "added"} the Brain block in ${path}`,
     };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code ?? "write failed";
@@ -144,16 +149,21 @@ export function removeInstructions(
   try {
     const current = read(path);
     if (current === undefined) return undefined;
-    const { rest, found } = withoutBlock(current);
-    if (!found) return undefined;
+    const block = blockRange(current);
+    if (!block) return undefined;
     if (dryRun)
       return {
         path,
         status: "skipped",
         detail: `would remove the Brain block from ${path}`,
       };
-    if (rest.trim() === "") rmSync(path, { force: true });
-    else writeFileSync(path, rest.endsWith("\n") ? rest : `${rest}\n`);
+    const before = current.slice(0, block[0]);
+    const after = current.slice(block[1]);
+    if (/^[\r\n]*$/.test(before + after)) rmSync(path);
+    else {
+      const suffix = after.replace(/^\r?\n/, "");
+      writeOwnerOnly(path, suffix ? before + suffix : before.replace(/\n\n$/, "\n"));
+    }
     return { path, status: "removed", detail: `removed the Brain block from ${path}` };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code ?? "write failed";

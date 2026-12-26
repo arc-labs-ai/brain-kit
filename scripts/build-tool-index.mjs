@@ -20,7 +20,8 @@
  *   KEY is `http`, `stdio`, `stdio-only`, or a skill name (its tools on stdio).
  */
 
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -93,8 +94,6 @@ const SPACE_NOTES = {
     "Refused on a created space (`SESSION_DELETE is not supported on an exact space`).",
   delete_space:
     "Refused on a created space (`SPACE_DELETE is not supported on an exact space`); nothing is deleted.",
-  recall:
-    'On a created space nothing is superseded unless the server reports it, and `scope: "namespace"` is refused (`recall requires exactly one space`).',
   statement_history:
     "On a created space a chain grows only where the server reports supersession.",
   create_statement: "On a created space `evidence` must name 1-8 active memory ids.",
@@ -181,6 +180,7 @@ function refusalNote(text) {
 }
 
 function indexLine(tool) {
+  if (tool.name === "create_space") return "Ensure the addressed space exists.";
   const text = tool.description.replace(/\s+/g, " ").trim();
   let line = firstSentence(text);
   const note = refusalNote(text) || SPACE_NOTES[tool.name] || "";
@@ -197,6 +197,9 @@ const version = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).v
 
 const stdio = await served(true);
 const http = await served(false);
+const httpOnly = [...http].filter((name) => !stdio.has(name));
+if (httpOnly.length > 0) fail(`HTTP tools missing from stdio: ${httpOnly.join(", ")}`);
+
 const groups = [];
 for (const domain of ORDER) {
   const tools = (await defined(domain)).filter((tool) => stdio.has(tool.name));
@@ -206,7 +209,12 @@ for (const domain of ORDER) {
   });
 }
 const all = groups.flatMap((group) => group.tools);
-const ungrouped = [...stdio].filter((name) => !all.some((tool) => tool.name === name));
+const grouped = new Set();
+for (const { name } of all) {
+  if (grouped.has(name)) fail(`multiple tool definitions for ${name}`);
+  grouped.add(name);
+}
+const ungrouped = [...stdio].filter((name) => !grouped.has(name));
 if (ungrouped.length > 0) fail(`served tools in no group file: ${ungrouped.join(", ")}`);
 const unknown = Object.keys(SPACE_NOTES).filter(
   (name) => !all.some((t) => t.name === name),
@@ -231,20 +239,20 @@ const index = [
   `**Generated** by \`scripts/build-tool-index.mjs\` from the tools \`@brain-db/mcp\` ${version}`,
   "registers. Do not hand-edit.",
   "",
-  "This is for deciding **whether a capability exists**, not for learning how to",
-  "use one. Each group names the skill that explains the work it belongs to, and",
-  "that skill is where the judgement lives. A note on a created space says what",
-  "brain-db refuses or reads elsewhere there.",
+  "Each entry links to the owning skill section for the exact call and recovery.",
+  "A note on a created space says what brain-db refuses or reads elsewhere there.",
   "",
   `**${counts.http} tools** on a hosted (HTTP) server. A local stdio server adds the`,
   `${counts["stdio-only"]} marked _stdio only_, ${counts.stdio} in all.`,
   "",
 ];
 for (const group of groups) {
-  index.push(`## ${TITLE[group.domain]} — \`${SKILL_FOR[group.domain]}\``, "");
+  const skill = SKILL_FOR[group.domain];
+  index.push(`## ${TITLE[group.domain]} — \`${skill}\``, "");
   for (const tool of group.tools) {
     const only = tool.stdioOnly ? " _stdio only._" : "";
-    index.push(`- **\`${tool.name}\`** — ${indexLine(tool)}${only}`);
+    const guide = `../../${skill}/references/guide.md#${tool.name}`;
+    index.push(`- **\`${tool.name}\`** — ${indexLine(tool)} [Guide](${guide}).${only}`);
   }
   index.push("");
 }
@@ -294,12 +302,20 @@ for (const [path, text] of expected) {
   let current;
   try {
     current = readFileSync(join(root, path), "utf8");
-  } catch {
-    current = undefined;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
   }
   if (current === text) continue;
   stale.push(path);
-  if (!process.argv.includes("--check")) writeFileSync(join(root, path), text);
+  if (process.argv.includes("--check")) continue;
+  const destination = join(root, path);
+  const temporary = `${destination}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, text, { flag: "wx" });
+  try {
+    renameSync(temporary, destination);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 
 if (process.argv.includes("--check")) {

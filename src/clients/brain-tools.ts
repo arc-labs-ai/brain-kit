@@ -18,6 +18,7 @@ export const BRAIN_TOOLS: readonly BrainTool[] = [
   { name: "forget", readOnly: false, destructive: true },
   { name: "list_memories", readOnly: true, destructive: false },
   { name: "inspect_memory", readOnly: true, destructive: false },
+  { name: "memory_lifecycle", readOnly: false, destructive: false },
   { name: "list_speakers", readOnly: true, destructive: false },
   { name: "memory_feedback", readOnly: false, destructive: false },
   { name: "materialize_directives", readOnly: true, destructive: false },

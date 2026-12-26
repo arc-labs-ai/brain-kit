@@ -1,17 +1,16 @@
 ---
 name: brain-workspace
-description: Brain workspace diagnostics: the wrong or missing space, an unexpectedly empty recall, sessions, LLM provider keys, capabilities and query traces. Not needed for a plain remember or recall.
+description: Diagnose Brain identity, space selection, quota, access, provider keys, sessions or query behavior. Use for workspace provisioning and erasure decisions. Skip for a plain remember or recall.
 ---
 
 # Brain workspace
 
-When the memory tools are connected but not behaving:
+Call `whoami({})` for an unexpectedly empty recall or before a workspace
+change. Check that the namespace and space match the intended project. To
+switch, run `brain connect` through the browser handoff and verify the new
+identity. Ask before provisioning a missing space or erasing data.
 
-1. `whoami` — the namespace and space this connection uses. First stop for an
-   unexpectedly empty recall.
-2. `space not found` — call `create_space` once (idempotent), then retry.
-3. `capabilities` and `llm_credential_status` — what this deployment supports,
-   and whether extraction has a provider key.
-
-Sessions, what a space refuses, derivation timing and query traces are in
-[references/guide.md](references/guide.md).
+Use `capabilities({})` for deployment limits and
+`llm_credential_status({})` for provider setup. Read the
+[workspace guide](references/guide.md) for exact calls, transport restrictions,
+quota and error recovery.

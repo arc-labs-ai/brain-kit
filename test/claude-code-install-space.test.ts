@@ -9,23 +9,23 @@ import { connect } from "../src/commands/connect.js";
 
 const ID = "brain@arc-labs";
 const KEY = "brain_fixture_claude_key";
-const BACKEND = "http://127.0.0.1";
+const BACKEND = "http://127.0.0.1:8080";
+const MCP = "http://127.0.0.1:8765/mcp";
 const SPACE = "approved";
 const CHECKOUT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const UPDATE = "the installed Brain plugin cannot take the space this connect granted";
 const REFUSAL =
   "could not save Brain plugin options; check the installed Claude Code version and run connect again";
-const MANIFEST = {
-  userConfig: { brain_space: { type: "string" } },
-  mcpServers: {
-    brain: { env: { CLAUDE_PLUGIN_OPTION_BRAIN_SPACE: "${user_config.brain_space}" } },
-  },
-};
+const MANIFEST = JSON.parse(
+  readFileSync(join(CHECKOUT, "clients/claude-code/.claude-plugin/plugin.json"), "utf8"),
+);
+const OPTIONS = { api_key: KEY, brain_url: BACKEND, mcp_url: MCP, brain_space: SPACE };
 
 const http = {
   transport: "http",
   name: "brain",
-  url: `${BACKEND}/mcp`,
+  url: MCP,
+  space: SPACE,
   apiKey: KEY,
   backendUrl: BACKEND,
 } as const;
@@ -40,6 +40,7 @@ describe("Claude Code plugin space", () => {
     home = mkdtempSync(join(tmpdir(), "claude-code-install-space-"));
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, ".claude"));
     const binDir = join(home, "bin");
     mkdirSync(binDir);
     vi.stubEnv("PATH", `${binDir}:${process.env.PATH}`);
@@ -56,20 +57,30 @@ describe("Claude Code plugin space", () => {
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const log = (entry) => fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(entry) + "\\n");
-log({ args: args.slice(0, 3) });
+log({ args });
 const command = args.slice(0, 2).join(" ");
 if (args[0] === "--version") {
   console.log("fixture Claude Code");
-} else if (command === "mcp list") {
-  console.log("{}");
+} else if (command === "mcp get") {
+  const state = process.env.FIXTURE_CLAUDE_MCP;
+  if (state === "absent") {
+    console.error('No MCP server named "brain".');
+    process.exitCode = 1;
+  } else if (state === "fails") {
+    console.error("could not read user config");
+    process.exitCode = 1;
+  } else {
+    console.log("brain: foreign standalone server");
+  }
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace list") {
   console.log(fs.readFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, "utf8"));
+  if (process.env.FIXTURE_CLAUDE_MARKETPLACE === "fails") process.exitCode = 1;
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace remove") {
   log({ removed: args[3] });
   fs.writeFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, "[]");
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace add") {
   log({ added: args[3] });
-  fs.writeFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, JSON.stringify([{ name: "arc-labs", source: "directory", path: args[3] }]));
+  fs.writeFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, JSON.stringify([...JSON.parse(fs.readFileSync(${JSON.stringify(join(home, "marketplaces.json"))}, "utf8")), { name: "arc-labs", source: "directory", path: args[3] }]));
 } else if (args.slice(0, 3).join(" ") === "plugin marketplace update") {
   log({ refreshed: args[3] });
 } else if (command === "plugin update" && args[2] === ${JSON.stringify(ID)}) {
@@ -85,13 +96,9 @@ if (args[0] === "--version") {
   console.log(JSON.stringify(listing.records));
   process.exitCode = listing.code;
 } else if (command === "plugin install" && args[2] === ${JSON.stringify(ID)}) {
-  if (args.includes("--config")) {
-    const config = args.filter((arg, index) => args[index - 1] === "--config");
-    log({ config });
-    if (process.env.FIXTURE_CLAUDE_CONFIGURE === "fallback-refuses") {
-      console.error("could not save", config.join(" "));
-      process.exitCode = 1;
-    }
+  if (process.env.FIXTURE_CLAUDE_INSTALL === "fails") {
+    console.error("native install refused", ${JSON.stringify(KEY)});
+    process.exitCode = 1;
   }
 } else if (command === "plugin configure" && args[2] === ${JSON.stringify(ID)} && args[3] === "--values-stdin") {
   const values = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -99,7 +106,7 @@ if (args[0] === "--version") {
   if (process.env.FIXTURE_CLAUDE_CONFIGURE === "refuses") {
     console.error("could not save", values.api_key);
     process.exitCode = 1;
-  } else if (process.env.FIXTURE_CLAUDE_CONFIGURE === "fallback-refuses") {
+  } else if (process.env.FIXTURE_CLAUDE_CONFIGURE === "unsupported") {
     console.error("unknown option --values-stdin", values.api_key);
     process.exitCode = 1;
   }
@@ -112,6 +119,9 @@ if (args[0] === "--version") {
     );
     vi.stubEnv("FIXTURE_CLAUDE_CONFIGURE", "");
     vi.stubEnv("FIXTURE_CLAUDE_UPDATE", "");
+    vi.stubEnv("FIXTURE_CLAUDE_MCP", "absent");
+    vi.stubEnv("FIXTURE_CLAUDE_INSTALL", "");
+    vi.stubEnv("FIXTURE_CLAUDE_MARKETPLACE", "");
     marketplaces([{ name: "arc-labs", source: "directory", path: CHECKOUT }]);
   });
 
@@ -139,7 +149,6 @@ if (args[0] === "--version") {
   function invocations(): Array<{
     args?: string[];
     values?: Record<string, string>;
-    config?: string[];
   }> {
     return readFileSync(logPath, "utf8")
       .trim()
@@ -154,7 +163,7 @@ if (args[0] === "--version") {
   }
 
   it.each(["readFromFolder", "installPath"])(
-    "configures the fixed HTTP space using %s and clears it on reinstall",
+    "configures the approved HTTP workspace using %s and updates it on reinstall",
     (pathField) => {
       listing([
         { id: ID, scope: "project", installPath: "wrong-scope" },
@@ -168,10 +177,12 @@ if (args[0] === "--version") {
       const target = claudeCode();
 
       expect(install(target, { ...http, space: SPACE }, false).status).toBe("configured");
-      expect(install(target, http, false).status).toBe("configured");
+      expect(install(target, { ...http, space: "other-approved" }, false).status).toBe(
+        "configured",
+      );
       expect(invocations().flatMap(({ values }) => (values ? [values] : []))).toEqual([
-        { api_key: KEY, brain_url: BACKEND, brain_space: SPACE },
-        { api_key: KEY, brain_url: BACKEND, brain_space: "" },
+        OPTIONS,
+        { ...OPTIONS, brain_space: "other-approved" },
       ]);
     },
   );
@@ -199,36 +210,60 @@ if (args[0] === "--version") {
 
     expect(outcome.status).toBe("failed");
     expect(outcome.detail).toContain("could not update the installed Brain plugin");
-    expect(invocations().some(({ values, config }) => values || config)).toBe(false);
+    expect(invocations().some(({ values }) => values)).toBe(false);
   });
 
-  it.each([SPACE, undefined])("writes the stdio space option for %s", (space) => {
-    listing([userPlugin()]);
-    const outcome = install(
-      claudeCode(),
-      {
-        transport: "stdio",
-        name: "brain",
-        command: "npx",
-        args: ["--stdio"],
-        env: {
-          BRAIN_MCP_API_KEY: KEY,
-          BRAIN_MCP_BACKEND_URL: BACKEND,
-          ...(space === undefined ? {} : { BRAIN_SPACE: space }),
-        },
-      },
-      false,
-    );
-
-    expect(outcome.status).toBe("configured");
-    expect(invocations().at(-1)?.values).toEqual({
-      api_key: KEY,
-      brain_url: BACKEND,
-      brain_space: space ?? "",
+  it("refuses an HTTP grant without an approved space before changing Claude Code", () => {
+    const outcome = install(claudeCode(), { ...http, space: undefined }, false);
+    expect(outcome).toMatchObject({
+      status: "failed",
+      detail: expect.stringContaining("approved space"),
     });
+    expect(() => readFileSync(logPath)).toThrow(/ENOENT/);
   });
 
-  it.each(["refuses", "fallback-refuses"])(
+  it("reports native install failure without disclosing the credential", () => {
+    vi.stubEnv("FIXTURE_CLAUDE_INSTALL", "fails");
+    const outcome = install(claudeCode(), http, false);
+    expect(outcome).toMatchObject({
+      status: "failed",
+      detail: expect.stringContaining("could not install"),
+    });
+    expect(outcome.detail).not.toContain(KEY);
+    expect(invocations().some(({ values }) => values)).toBe(false);
+  });
+
+  it.each(["foreign", "fails"])(
+    "leaves native MCP configuration alone when the lookup is %s",
+    (mode) => {
+      vi.stubEnv("FIXTURE_CLAUDE_MCP", mode);
+      const outcome = install(claudeCode(), http, false);
+      expect(outcome.status).toBe("failed");
+      expect(outcome.detail).toContain(
+        mode === "foreign" ? "already exists" : "could not check",
+      );
+      expect(invocations()).toEqual([
+        { args: ["--version"] },
+        { args: ["mcp", "get", "brain"] },
+      ]);
+    },
+  );
+
+  it("refuses to write settings when marketplace listing fails", () => {
+    vi.stubEnv("FIXTURE_CLAUDE_MARKETPLACE", "fails");
+    expect(install(claudeCode(), http, false)).toMatchObject({
+      status: "failed",
+      detail: expect.stringContaining("could not read"),
+    });
+    expect(invocations().at(-1)?.args).toEqual([
+      "plugin",
+      "marketplace",
+      "list",
+      "--json",
+    ]);
+  });
+
+  it.each(["refuses", "unsupported"])(
     "sanitizes the failure when credential storage %s",
     (mode) => {
       listing([userPlugin()]);
@@ -237,14 +272,9 @@ if (args[0] === "--version") {
 
       expect(outcome).toMatchObject({ status: "failed", detail: REFUSAL });
       expect(JSON.stringify(outcome)).not.toContain(KEY);
-      expect(invocations()).toContainEqual({
-        values: { api_key: KEY, brain_url: BACKEND, brain_space: SPACE },
-      });
-      if (mode === "fallback-refuses") {
-        expect(invocations()).toContainEqual({
-          config: [`api_key=${KEY}`, `brain_url=${BACKEND}`, `brain_space=${SPACE}`],
-        });
-      }
+      expect(invocations()).toContainEqual({ values: OPTIONS });
+      expect(invocations().some(({ args }) => args?.join(" ").includes(KEY))).toBe(false);
+      expect(invocations().filter(({ args }) => args?.[1] === "install")).toHaveLength(1);
     },
   );
 
@@ -287,7 +317,7 @@ if (args[0] === "--version") {
           manifestPath,
           JSON.stringify({
             ...MANIFEST,
-            userConfig: { brain_space: { type: "boolean" } },
+            userConfig: { ...MANIFEST.userConfig, brain_space: { type: "boolean" } },
           }),
         );
         break;
@@ -300,29 +330,56 @@ if (args[0] === "--version") {
     expect(outcome.status).toBe("failed");
     expect(outcome.detail).toContain(UPDATE);
     expect(outcome.detail).toContain(`${CHECKOUT}/clients/claude-code`);
-    expect(invocations().some(({ values, config }) => values || config)).toBe(false);
+    expect(invocations().some(({ values }) => values)).toBe(false);
   });
 
-  it("installs from this checkout when it is the running CLI", () => {
-    marketplaces([]);
+  it("installs one Brain HTTP entry and leaves unrelated marketplaces on repeat connect", () => {
+    const unrelated = { name: "unrelated", source: "directory", path: home };
+    marketplaces([unrelated]);
     listing([userPlugin()]);
-    expect(install(claudeCode(), http, false).status).toBe("configured");
-    expect(invocations()).toContainEqual({ added: CHECKOUT });
+    const target = claudeCode();
+    expect(install(target, http, false).status).toBe("configured");
+    expect(install(target, http, false).status).toBe("configured");
+    expect(invocations().filter((entry) => "added" in entry)).toEqual([
+      { added: CHECKOUT },
+    ]);
+    expect(
+      JSON.parse(readFileSync(join(home, "marketplaces.json"), "utf8")),
+    ).toContainEqual(unrelated);
+    expect(Object.keys(MANIFEST.mcpServers)).toEqual(["brain"]);
+    expect(MANIFEST.mcpServers.brain).toEqual({
+      type: "http",
+      url: "${user_config.mcp_url}",
+      headers: {
+        Authorization: "Bearer ${user_config.api_key}",
+        "X-Brain-Space": "${user_config.brain_space}",
+      },
+    });
+    expect(
+      readFileSync(
+        join(CHECKOUT, "clients/claude-code", MANIFEST.skills, "brain-memory/SKILL.md"),
+        "utf8",
+      ),
+    ).toContain("name: brain-memory");
   });
 
-  it("switches our GitHub marketplace to this checkout", () => {
-    marketplaces([{ name: "arc-labs", source: "github", repo: "arc-labs-ai/brain-kit" }]);
-    listing([userPlugin()]);
+  it("preserves an existing Brain marketplace from another source", () => {
+    const original = [
+      { name: "arc-labs", source: "github", repo: "arc-labs-ai/brain-kit" },
+    ];
+    marketplaces(original);
     const outcome = install(claudeCode(), http, false);
-
-    expect(outcome.status).toBe("configured");
-    expect(outcome.detail).toContain(
-      `switched the arc-labs marketplace from arc-labs-ai/brain-kit to ${CHECKOUT}`,
+    expect(outcome.status).toBe("failed");
+    expect(outcome.detail).toContain("already registered from arc-labs-ai/brain-kit");
+    expect(JSON.parse(readFileSync(join(home, "marketplaces.json"), "utf8"))).toEqual(
+      original,
     );
-    const steps = invocations().flatMap((entry) =>
-      "removed" in entry || "added" in entry ? [entry] : [],
-    );
-    expect(steps).toEqual([{ removed: "arc-labs" }, { added: CHECKOUT }]);
+    expect(invocations().at(-1)?.args).toEqual([
+      "plugin",
+      "marketplace",
+      "list",
+      "--json",
+    ]);
   });
 
   it("leaves a marketplace of the same name from elsewhere alone", () => {
@@ -404,7 +461,7 @@ if (args[0] === "--version") {
     const calls = invocations().flatMap(({ args }) => (args ? [args.join(" ")] : []));
     expect(calls).toContain("plugin list --json");
     expect(calls.some((call) => call.startsWith("plugin configure"))).toBe(false);
-    expect(calls).toContain("plugin marketplace update");
+    expect(calls).toContain("plugin marketplace update arc-labs");
     expect(
       JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")),
     ).toMatchObject({

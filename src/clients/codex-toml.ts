@@ -290,10 +290,12 @@ function editDocument(source: string, spec: ServerSpec): string {
     }
     env.flush();
   }
+  const toolsPath = [...path, "tools"];
+  explicitTable(index, toolsPath, true);
   for (const tool of BRAIN_TOOLS) {
     const mode = approvalMode(tool);
     if (mode === undefined) continue;
-    const toolPath = [...path, "tools", tool.name];
+    const toolPath = [...toolsPath, tool.name];
     const table = new TableEdits(edits, explicitTable(index, toolPath), toolPath);
     table.set("approval_mode", basicString(mode));
     table.flush();

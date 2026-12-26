@@ -74,10 +74,33 @@ describe("the standing Brain instruction", () => {
     expect(BRAIN_INSTRUCTIONS.length).toBeLessThan(1500);
   });
 
-  it("sends only unusual work to the skills", () => {
+  it("directs other operations and degraded recall to the skills", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(
-      /Load a `brain-\*` skill only for statements, entities, schema or workspace/,
+      /Load the relevant `brain-\*` skill for other operations or degraded recall/,
     );
+  });
+
+  it("refreshes the block in place and preserves surrounding text byte for byte", () => {
+    const path = join(home, ".codex", "AGENTS.md");
+    mkdirSync(join(home, ".codex"));
+    const before = "# My rules\n\n\n";
+    const after = "\n\n  More user instructions.\n\n\n";
+    writeFileSync(
+      path,
+      before + BRAIN_INSTRUCTIONS.replace("Brain memory", "Old heading") + after,
+    );
+    expect(installInstructions(path, false).status).toBe("updated");
+    expect(readFileSync(path, "utf8")).toBe(before + BRAIN_INSTRUCTIONS + after);
+    expect(installInstructions(path, false).status).toBe("skipped");
+  });
+
+  it("refuses an incomplete managed block without modifying the file", () => {
+    const path = join(home, ".codex", "AGENTS.md");
+    mkdirSync(join(home, ".codex"));
+    const incomplete = `${BRAIN_INSTRUCTIONS.split("\n")[0]}\n# Keep\n`;
+    writeFileSync(path, incomplete);
+    expect(installInstructions(path, false).status).toBe("failed");
+    expect(readFileSync(path, "utf8")).toBe(incomplete);
   });
 
   it("recalls the topic and the project's conventions when a task starts, small", () => {
@@ -121,7 +144,7 @@ describe("the standing Brain instruction", () => {
 
   it("saves only a few facts that stay true for the next fresh session", () => {
     expect(BRAIN_INSTRUCTIONS).toMatch(
-      /Save only facts that stay true for the next fresh session/,
+      /After work, \*\*save only facts that stay true for the next fresh session/,
     );
     expect(BRAIN_INSTRUCTIONS).toMatch(
       /\(conventions, where things live, decisions with reasons\), one or two recall missed/,

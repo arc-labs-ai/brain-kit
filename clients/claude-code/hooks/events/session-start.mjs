@@ -36,33 +36,16 @@ const CONVENTIONS_SHARE = 0.5;
 const conventionsQuery = (subject) =>
   `${subject}: conventions and rules every task follows: package manager, tooling, build, test and lint commands, coding rules`;
 
-/**
- * How Claude uses Brain in a session with these hooks. The notes added to each
- * prompt are what Brain holds for it, so Claude relies on them and calls
- * `recall` itself only when the task changes direction, for 3 to 5 results.
- * Recalled conventions and decisions stand in for reading code, but a note's
- * claim about the code is a lead that Claude checks in the code before acting
- * on it; when the code contradicts a note, Claude tells the user and offers to
- * correct or forget it, never silently. A note's reason is never presented as
- * something the user said unless the note records that. When memories disagree,
- * what the user said wins over what an agent recorded, and Claude asks when it
- * is unclear. A failed or refused Brain call is told to the user. A memory the
- * user says is wrong is forgotten by id, and a replacement is remembered only
- * when no memory already states the right fact. Saving is left to the
- * background distiller when it runs; when it does not, Claude saves at most one
- * or two facts that stay true for the next fresh session, never its own change,
- * a task status or a run's result.
- * @param {boolean} distill  whether the hooks distil each session into memories
- */
+/** @param {boolean} distill whether the hooks save durable facts in the background */
 export function sessionGuide(distill) {
   return [
-    'Brain memory: the notes added to each prompt are what Brain holds for it. Rely on them; do not call `recall` when a task starts. Call it only when the task changes direction and no note covers it, with `{"query": "<short topic>", "max_results": 5}` (3 to 5 results).',
-    "Recalled conventions and decisions replace re-reading code. A note's claim about the code (what exists, what is fixed, how it behaves) is a lead: check it in the code before acting on it. When the code contradicts a note, tell the user and offer to correct or `forget` it; never act on it or fix it silently. Never present a note's reason as something the user said unless the note says the user said it. When memories disagree, what the user said beats what an agent recorded, even if older; ask if unclear.",
+    'Before work, use injected Brain context for standing conventions. If it does not cover the task topic, call `recall` with `{"query": "<short topic>", "max_results": 5}`. Reuse that context until the topic changes.',
+    "A note's claim about the code (what exists, what is fixed, how it behaves) is a lead: check it in the code before acting on it. When the code contradicts a note, tell the user and offer to correct or `forget` it; never act on it or fix it silently. Never present a note's reason as something the user said unless the note says the user said it. When memories disagree, what the user said beats what an agent recorded, even if older; ask if unclear.",
     "If a Brain call fails or is refused, say so to the user; never report success. If a recall fails, say memory was unavailable.",
     'When the user says a memory is wrong, `forget` it and its `collapsed` ids; only if no memory already states the right fact, `remember` it with `"replaces": [those ids]` instead. Never write that earlier memories were wrong.',
     distill
       ? "Brain saves each session's durable facts in the background; call `remember` only when the user asks."
-      : 'Save with `remember` only facts that stay true for the next fresh session: conventions, where things live, decisions with their reasons. At most one or two, one self-contained sentence each, only ones recall did not return; never secrets or code. Never save this session\'s own change, a task status or a run\'s result ("fixed", "tests passed"); code and git record those.',
+      : 'After work, save with `remember` only facts that stay true for the next fresh session: conventions, where things live, decisions with their reasons. At most one or two, one self-contained sentence each, only ones recall did not return; never secrets or code. Never save this session\'s own change, a task status or a run\'s result ("fixed", "tests passed"); code and git record those.',
   ].join(" ");
 }
 

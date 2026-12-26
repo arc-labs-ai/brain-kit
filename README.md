@@ -316,8 +316,8 @@ shared skills for whatever else reads them.
 ## The skills
 
 An MCP server is tools. A tool surface with no skill beside it is one an agent
-picks wrongly from — **<!--tools:http-->58<!--/tools--> tool definitions load on every turn** from a hosted
-server (<!--tools:stdio-->60<!--/tools--> from a local stdio one), and without guidance the agent
+picks wrongly from — **<!--tools:http-->59<!--/tools--> tool definitions load on every turn** from a hosted
+server (<!--tools:stdio-->61<!--/tools--> from a local stdio one), and without guidance the agent
 reaches for `list_memories` when it meant `recall`, or never discovers the tools
 outside the core loop.
 
@@ -326,7 +326,7 @@ So the skills are the other half of the product, and they are organised by the
 
 | skill | the work | tools |
 |---|---|---|
-| `brain-memory` | beyond a plain remember or recall — correcting or forgetting a fact, reading an empty, partial or conflicting recall, and what is refused on a space; its guide maps everything else | <!--tools:brain-memory-->11<!--/tools--> |
+| `brain-memory` | beyond a plain remember or recall — correcting or forgetting a fact, reading an empty, partial or conflicting recall, and what is refused on a space; its guide maps everything else | <!--tools:brain-memory-->12<!--/tools--> |
 | `brain-entities` | people, services, repositories as typed objects with relationships. "Who is X", "how are X and Y connected", avoiding duplicates | <!--tools:brain-entities-->15<!--/tools--> |
 | `brain-knowledge` | a claim is wrong, outdated or disputed. Provenance and corrections | <!--tools:brain-knowledge-->11<!--/tools--> |
 | `brain-schema` | declaring the types a workspace uses, and what reads new writes | <!--tools:brain-schema-->7<!--/tools--> |

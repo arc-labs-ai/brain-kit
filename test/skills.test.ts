@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -129,11 +130,6 @@ describe("the tool index", () => {
     expect(existsSync(INDEX)).toBe(true);
   });
 
-  /**
-   * Cross-repo, so nothing here can prove the index matches the live server —
-   * only that it is internally consistent. Freshness comes from re-running
-   * `scripts/build-tool-index.mjs`.
-   */
   it("agrees with its own count", () => {
     const claimed = Number(/, (\d+) in all\./.exec(body())?.[1]);
     const listed = [...body().matchAll(/^- \*\*`([a-z_]+)`\*\*/gm)].length;
@@ -162,39 +158,50 @@ describe("the tool index", () => {
     expect(body()).not.toMatch(/^- \*\*`[a-z_]+`\*\* — \s*$/m);
   });
 
-  /**
-   * The generator's docstring said cross-repo freshness could not be checked
-   * here; the published package makes it possible by shipping its `dist/`.
-   */
-  it("matches the installed server's registered tools", () => {
-    const packageDir = join(import.meta.dirname, "..", "node_modules/@brain-db/mcp");
-    expect(
-      existsSync(packageDir),
-      "@brain-db/mcp is not installed; run npm install",
-    ).toBe(true);
-    if (!existsSync(packageDir)) return;
+  it("matches the installed server's registered HTTP and stdio inventories", () => {
+    execFileSync(process.execPath, [
+      join(import.meta.dirname, "../scripts/build-tool-index.mjs"),
+      "--check",
+    ]);
+  });
 
-    const toolsDir = join(packageDir, "dist/server/tools");
-    const serverNames = new Set<string>();
-    for (const file of readdirSync(toolsDir).filter((name) => name.endsWith(".js"))) {
-      const source = readFileSync(join(toolsDir, file), "utf8");
-      for (const match of source.matchAll(/defineTool\(\s*"([a-z_0-9]+)"/g)) {
-        if (match[1]) serverNames.add(match[1]);
+  it("links every tool to exactly one owning section", () => {
+    const sections: [string, string][] = [];
+    for (const file of readdirSync(SKILLS_DIR, { recursive: true })) {
+      if (!file.endsWith(".md")) continue;
+      const guide = readFileSync(join(SKILLS_DIR, file), "utf8");
+      for (const match of guide.matchAll(/^#{2,6} `([a-z_0-9]+)`$/gm)) {
+        sections.push([match[1] as string, `${file}#${match[1]}`]);
       }
     }
-    expect(serverNames.size).toBeGreaterThan(0);
+    const links = [
+      ...body().matchAll(
+        /^- \*\*`([a-z_0-9]+)`\*\* .*\[Guide\]\(\.\.\/\.\.\/([^)]+)\)/gm,
+      ),
+    ].map((match) => [match[1], match[2]]);
+    expect(links).toHaveLength([...body().matchAll(/^- \*\*`[a-z_0-9]+`\*\*/gm)].length);
+    expect(sections.sort()).toEqual(links.sort());
+  });
 
-    const indexNames = new Set(
-      [...body().matchAll(/^- \*\*`([a-z_]+)`\*\*/gm)].map((match) => match[1]),
+  it("requires space erasure confirmation and honors credential transport limits", () => {
+    const guide = readFileSync(
+      join(SKILLS_DIR, "brain-workspace/references/guide.md"),
+      "utf8",
     );
-    expect(
-      [...serverNames].filter((name) => !indexNames.has(name)).sort(),
-      "the tool index is stale — re-run scripts/build-tool-index.mjs",
-    ).toEqual([]);
-    expect(
-      [...indexNames].filter((name) => !serverNames.has(name)).sort(),
-      "the index names tools the server no longer has",
-    ).toEqual([]);
+    const section = (name: string) =>
+      guide.split(`## \`${name}\`\n`)[1]?.split("\n## ")[0];
+    const erase = section("delete_space");
+    expect(erase).toMatch(
+      /Stop without calling `delete_space` if\s+confirmation is missing/,
+    );
+    expect(erase).toContain(
+      '`delete_space({"confirm_space_id":"<confirmed space_id>"})`',
+    );
+    expect(erase).toMatch(/mismatch or an exact-space\s+refusal deletes nothing/);
+    for (const tool of ["put_llm_credential", "delete_llm_credential"]) {
+      expect(section(tool)).toMatch(/use stdio only/);
+      expect(section(tool)).toMatch(/On HTTP, stop/);
+    }
   });
 });
 

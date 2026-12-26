@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -11,10 +12,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { detect, install, targetById } from "../src/clients/index.js";
+import { bundledSkillsDir, detect, install, targetById } from "../src/clients/index.js";
+import { BRAIN_INSTRUCTIONS } from "../src/clients/instructions.js";
 import type { RemoteSpec } from "../src/clients/targets.js";
+import { connect } from "../src/commands/connect.js";
 
 const key = "brain_sk_codex_fixture";
 const remote: RemoteSpec = {
@@ -65,9 +69,124 @@ describe.skipIf(process.platform === "win32")("Codex install", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   });
+
+  function connectFixture() {
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      switch (new URL(input).pathname) {
+        case "/v1/connect/config":
+          return Response.json({ backend_url: remote.backendUrl, mcp_url: remote.url });
+        case "/v1/whoami":
+          return Response.json({ namespace: "fixture", space: fixed.space });
+        default:
+          throw new Error("Unexpected connect fixture request");
+      }
+    });
+    launcher("codex-cli 1.0.0");
+    return () =>
+      connect({
+        apiKey: key,
+        backendUrl: remote.backendUrl,
+        clients: ["codex"],
+        dryRun: false,
+        machine: "fixture",
+        mcpUrl: undefined,
+        namespace: undefined,
+        noBrowser: true,
+        selfHost: false,
+      });
+  }
+
+  function expectSkills() {
+    const source = bundledSkillsDir();
+    const names = readdirSync(source).filter((name) =>
+      existsSync(join(source, name, "SKILL.md")),
+    );
+    expect(names).toContain("brain-memory");
+    for (const name of names) {
+      const skill = join(name, "SKILL.md");
+      const installed = readFileSync(join(home, ".agents", "skills", skill), "utf8");
+      expect(installed).toBe(readFileSync(join(source, skill), "utf8"));
+      expect(installed).toMatch(/^---\r?\nname: brain-/);
+      expect(installed).toMatch(/^description: \S/m);
+    }
+  }
+
+  it.each([false, true])(
+    "installs and repeats connect with custom home=%s",
+    async (custom) => {
+      const profile = custom ? join(home, "custom-codex") : dirname(path);
+      if (custom) vi.stubEnv("CODEX_HOME", profile);
+      const config = join(profile, "config.toml");
+      const instructions = join(profile, "AGENTS.md");
+      const userSkill = join(home, ".agents", "skills", "my-skill", "SKILL.md");
+      if (custom) {
+        seedConfig(config);
+        seedConfig(instructions, "# Keep my instructions\n\n\n");
+      }
+      seedConfig(userSkill, "My skill");
+      const runConnect = connectFixture();
+
+      expect(await runConnect()).toBe(0);
+      expect(brainEntry(config)).toEqual({
+        url: remote.url,
+        http_headers: { Authorization: `Bearer ${key}`, "X-Brain-Space": fixed.space },
+      });
+      const installedConfig = readFileSync(config, "utf8");
+      const installedInstructions = readFileSync(instructions, "utf8");
+      expect(installedInstructions).toBe(
+        `${(custom ? "# Keep my instructions\n\n\n" : "") + BRAIN_INSTRUCTIONS}\n`,
+      );
+      if (custom) {
+        expect(installedConfig.startsWith(original.toString())).toBe(true);
+        expect(existsSync(path)).toBe(false);
+      }
+      expectSkills();
+
+      expect(await runConnect()).toBe(0);
+      expect(readFileSync(config, "utf8")).toBe(installedConfig);
+      expect(readFileSync(instructions, "utf8")).toBe(installedInstructions);
+      expect(readFileSync(userSkill, "utf8")).toBe("My skill");
+      expectSkills();
+    },
+  );
+
+  it.each(["skills", "instructions"])(
+    "reports blocked %s and repairs on rerun",
+    async (blocked) => {
+      const instructions = join(dirname(path), "AGENTS.md");
+      const obstruction =
+        blocked === "skills" ? join(home, ".agents", "skills") : instructions;
+      if (blocked === "skills") seedConfig(obstruction);
+      else mkdirSync(obstruction, { recursive: true });
+      let output = "";
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        output += stripVTControlCharacters(String(chunk));
+        return true;
+      });
+      const runConnect = connectFixture();
+      await runConnect();
+      expect(output).toContain(
+        blocked === "skills" ? "skill: brain-memory" : "instructions",
+      );
+      expect(output).toMatch(
+        blocked === "skills"
+          ? /✗ skill: brain-memory[^\n]*\b(?:EEXIST|ENOTDIR)\b/
+          : /✗ instructions[^\n]*\bEISDIR\b/,
+      );
+      expect(brainEntry(path).http_headers["X-Brain-Space"]).toBe(fixed.space);
+      if (blocked === "skills") expect(readFileSync(obstruction)).toEqual(original);
+
+      rmSync(obstruction, { recursive: true });
+      expect(await runConnect()).toBe(0);
+      expectSkills();
+      expect(readFileSync(instructions, "utf8")).toBe(`${BRAIN_INSTRUCTIONS}\n`);
+    },
+  );
 
   function launcher(stdout: string, status = 0) {
     writeFileSync(

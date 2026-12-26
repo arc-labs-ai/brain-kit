@@ -357,6 +357,7 @@ export function targets(): ClientTarget[] {
       label: "Codex CLI",
       writer: { kind: "codex-toml", bin: "codex" },
       evidence: [codexHome(home)],
+      // Codex discovers user skills under HOME. https://learn.chatgpt.com/docs/build-skills
       skills: { kind: "directory", path: agentSkillsDir() },
       restart: "start a new Codex session",
       transports: ["http", "stdio"],
