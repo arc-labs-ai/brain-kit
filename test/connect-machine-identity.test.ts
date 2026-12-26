@@ -52,7 +52,11 @@ async function raceMachineIds(home: string): Promise<string[]> {
     const results = Array.from({ length: workerCount }, () => {
       const worker = new Worker(IDENTITY_WORKER, {
         eval: true,
-        workerData: { home, moduleUrl: MACHINE_ID_MODULE, barrier: flag.buffer },
+        workerData: {
+          home,
+          moduleUrl: MACHINE_ID_MODULE,
+          barrier: flag.buffer,
+        },
       });
       workers.push(worker);
       return new Promise<string>((resolve, reject) => {
@@ -86,7 +90,10 @@ function frames(status: "approved" | "denied"): string {
 }
 
 function session() {
-  return { ...SESSION, expires_at: new Date(Date.now() + 300_000).toISOString() };
+  return {
+    ...SESSION,
+    expires_at: new Date(Date.now() + 300_000).toISOString(),
+  };
 }
 
 describe("connect machine identity", () => {
@@ -130,7 +137,7 @@ describe("connect machine identity", () => {
     return JSON.parse(readFileSync(configPath, "utf8")).machine_id;
   }
 
-  function fixture(status: "approved" | "denied" = "approved") {
+  function fixture(status: "approved" | "denied" = "approved", keyAccepted = false) {
     const begins: Array<{ request: Begin; saved: string | undefined }> = [];
     const fetch = vi.fn(async (input: URL | string, init?: RequestInit) => {
       const path = new URL(input).pathname;
@@ -164,10 +171,15 @@ describe("connect machine identity", () => {
         return Response.json({ status: "reported" });
       }
       if (path === "/v1/connect/config") {
-        return Response.json({ mcp_url: `${options.backendUrl}/mcp` });
+        return Response.json({
+          backend_url: options.backendUrl,
+          mcp_url: `${options.backendUrl}/mcp`,
+        });
       }
       if (path === "/v1/whoami" && (init?.method ?? "GET") === "GET") {
-        return new Response(null, { status: 401 });
+        return keyAccepted
+          ? Response.json({ namespace: "fixture", space: "personal" })
+          : new Response(null, { status: 401 });
       }
       throw new Error(`Unexpected fixture request: ${path}`);
     });
@@ -183,11 +195,19 @@ describe("connect machine identity", () => {
     expect(await connect({ ...options, machine: "second display name" })).toBe(0);
     expect(begins).toEqual([
       {
-        request: { machine: options.machine, machine_id: id, clients: ["cursor"] },
+        request: {
+          machine: options.machine,
+          machine_id: id,
+          clients: ["cursor"],
+        },
         saved: id,
       },
       {
-        request: { machine: "second display name", machine_id: id, clients: ["cursor"] },
+        request: {
+          machine: "second display name",
+          machine_id: id,
+          clients: ["cursor"],
+        },
         saved: id,
       },
     ]);
@@ -206,7 +226,9 @@ describe("connect machine identity", () => {
     expect(id).toMatch(UUID);
     expect(begins[0]).toMatchObject({ request: { machine_id: id }, saved: id });
     if (contents.includes('"other"')) {
-      expect(JSON.parse(readFileSync(configPath, "utf8")).other).toEqual({ keep: true });
+      expect(JSON.parse(readFileSync(configPath, "utf8")).other).toEqual({
+        keep: true,
+      });
     }
   });
 
@@ -249,9 +271,13 @@ describe("connect machine identity", () => {
   });
 
   it("saves a direct-key ID without beginning a session", async () => {
-    const begins = fixture();
+    const begins = fixture("approved", true);
     expect(
-      await connect({ ...options, apiKey: "brain_fixture_key", namespace: "fixture" }),
+      await connect({
+        ...options,
+        apiKey: "brain_fixture_key",
+        namespace: "fixture",
+      }),
     ).toBe(0);
     expect(savedId()).toMatch(UUID);
     expect(begins).toEqual([]);
@@ -276,9 +302,13 @@ describe("connect machine identity", () => {
     const original = '{"mcpServers":{}}\n';
     seed(appPath, original);
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    const begins = fixture();
+    const begins = fixture("approved", true);
     expect(
-      await connect({ ...options, apiKey: "brain_fixture_key", namespace: "fixture" }),
+      await connect({
+        ...options,
+        apiKey: "brain_fixture_key",
+        namespace: "fixture",
+      }),
     ).toBe(1);
     expect(stderr.mock.calls.flat().join("")).toContain(
       `Could not save machine ID at ${configPath} (ENOTDIR)`,
@@ -437,8 +467,14 @@ describe("connect machine identity", () => {
           ),
         );
         expect(results).toEqual([
-          { code: 1, stderr: expect.stringContaining("Declined in the browser.") },
-          { code: 1, stderr: expect.stringContaining("Declined in the browser.") },
+          {
+            code: 1,
+            stderr: expect.stringContaining("Declined in the browser."),
+          },
+          {
+            code: 1,
+            stderr: expect.stringContaining("Declined in the browser."),
+          },
         ]);
         const id = savedId();
         expect(id).toMatch(UUID);

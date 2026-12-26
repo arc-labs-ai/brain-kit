@@ -1,80 +1,140 @@
 # Brain knowledge
 
-A memory is what was said. A **statement** is one claim drawn out of it —
-subject, predicate, object. `recall` ranks memories; statements are the audit
-view of what those memories claim. This skill is for working at that level:
-correcting a claim, and tracing where it came from.
+A statement is a subject–predicate–object claim. A relation is a typed edge
+between two entities. Use the connected space for reads, endpoints and
+supporting memories. Check `whoami` when the target is uncertain. For read
+failures, check the space and id, correct invalid filters or cursors, and stop
+if the scope is unavailable. An empty page or missing row alone cannot establish
+that a claim is false.
 
-## Reading
+The tool definitions are in `brain-mcp/src/server/tools/knowledge.ts:172`.
+Read projections are in `brain-mcp/src/server/brief.ts:298` and shared
+argument rules are in `brain-mcp/src/server/schema.ts:40`.
 
-| | |
-|---|---|
-| `list_statements` | page through the facts extracted in this space |
-| `get_statement` | one statement, with the memory it came from |
-| `statement_history` | the supersession chain, oldest to newest |
-| `get_relation` | one typed edge between entities, with its endpoints |
+## `list_statements`
 
-`get_statement` and `get_relation` follow supersession to the current version
-by default; pass `follow_supersession: false` to read the exact version you
-named.
+Audit claims in the connected space. Start with `{}` or pass optional
+`subject` (entity UUID), `predicate` (qualified `namespace:name`), `kind`
+(see statement fields below), `min_confidence` (0–1), `only_current`
+(boolean, default true), `include_tombstoned` (boolean), `limit` (integer
+1–1000), `cursor`, and `detail` (`brief` or `full`). Read `statements` and
+reuse the returned `next_cursor` with the same filters until it is absent.
+Use `only_current: false` for superseded claims. If claims disagree, compare
+their evidence and prefer what the
+user stated over what an agent recorded, regardless of recency.
 
-On a space a chain grows only where the server reports supersession, and
-`list_statements`' `only_current` hides only what was superseded. Where nothing
-was, an old claim and its correction are both current: compare their evidence
-memories rather than trusting `statement_history` or rank, and prefer what the
-user stated over what an agent recorded, whichever is newer.
+## `get_statement`
 
-## Correcting
+Read a single claim by `{statement_id}`. Optional `follow_supersession`
+defaults to true. Set it to false to inspect the exact version, and set
+`detail: "full"` to see supporting memory ids in `evidence`. Use those ids
+to inspect the source before acting on a correction.
 
-On a space, every statement and relation edit is refused with
-`<OP> is not supported on an exact space`: `supersede_statement`,
-`delete_statement`, `retract_statement`, `supersede_relation`,
-`delete_relation`, and voiding, resolving a conflict on, or re-tiering a
-statement. Do not retry them; tell the user the edit is not available on their
-space.
+## `get_relation`
 
-Correct a claim on a space in these steps:
+Inspect a typed edge and its endpoints using `{relation_id}`. Optional
+`follow_supersession` defaults to true. Set it to false for the exact version.
+Use `detail: "full"` for additional record and evidence fields when tracing
+an edge.
 
-1. Find the memory that states the wrong fact (`recall`, `list_memories` or
-   the statement's evidence).
-2. If another memory already states the right fact, `forget` the wrong one by
-   id, and each id recall listed under its `collapsed`. Otherwise `remember`
-   the right fact as one standalone sentence, with `subject` (see
-   `brain-memory`) and those ids as `"replaces": ["<id>", ...]`.
-   State the fact, never that an earlier memory was wrong.
-3. Optionally, `create_statement` with the right memory's id as `evidence`.
+## `statement_history`
 
-If a `forget` is refused or fails, the wrong claim is still there: tell the
-user, and never report it corrected.
+Trace a claim's supersession chain oldest first using `{statement_id}` for
+any version. Optional fields are `limit` (integer 1–1000), `cursor`,
+`include_tombstoned` (boolean), and `detail` (`brief` or `full`). Read
+`items` and follow `next_cursor` with the same arguments. Compare evidence
+when two claims are current and have no supersession link between them.
 
-Supersession is applied only where the server reports it; otherwise these
-steps are the correction. A wrong edge is corrected the same way: forget the
-memory it was drawn from, or that was its evidence, and state the right one.
+## Authoring fields
 
-Where the edits are accepted (not on a space):
+- Statements require `kind` (`fact`, `preference`, `event`, `attribute`,
+  `relation`, or `directive`), `subject` (entity UUID), `predicate`
+  (`namespace:name`), and `object`. A reference is `{kind, id}` with kind
+  `entity`, `statement` (UUIDs), or `memory` (decimal string). A literal is
+  `{kind:"value", value:{type, value}}` with type `text` (string),
+  `integer` (safe integer), `float` (number), `bool` (boolean),
+  `unix_nanos` (instant), or `blob` (lowercase hex bytes). Only event
+  statements can set optional `event_at_unix_nanos`.
+- Relations require `relation_type` (`namespace:name`), `from_entity` and
+  `to_entity` (UUIDs). The tool schema accepts optional `evidence` (memory
+  ids) and `properties` (lowercase hex bytes). In a created space, supply
+  evidence and omit properties.
+- Both accept optional `confidence` (0–1), `session_id` (non-negative
+  integer), `valid_from_unix_nanos` (defaults to now), and
+  `valid_to_unix_nanos` (omit for open-ended validity). Prefer ISO-8601
+  instants with an offset for nanosecond fields. Exact decimal strings and
+  non-negative whole JSON numbers also pass the tool's instant parser.
 
-- **`supersede_statement`** — the claim changed. Both survive, linked, and
-  the new one becomes current.
-- **`delete_statement`** — soft tombstone. The row survives for audit and
-  stops being returned.
-- **`retract_statement`** — marks the content for later zeroing
-  (`will_zero_at_unix_nanos`); it stays readable by id until then. Only for
-  content that should never have been recorded. A leaked secret must be
-  rotated regardless.
+## `create_statement`
 
-## Asserting directly
+Assert an exact claim backed by an existing memory. Send the statement fields
+plus required `evidence` (1–8 distinct active decimal-string memory ids).
+Optional `end_user_subject` sets the end user for this call and defaults to
+the connection's subject. Keep the returned statement id. If validation
+fails, check the object tag/type, qualified predicate and evidence in this
+space. After an ambiguous outcome, look for the claim and verify its evidence
+before sending another create.
 
-`create_statement` and `create_relation` write a claim without waiting for
-extraction to infer it. Use them when the fact is structural and you already
-know it exactly, or when extraction got it wrong.
+## `create_relation`
 
-On a space both need evidence: **1 to 8 active memory ids** that support the
-claim. `remember` the fact first (with `subject`), then pass the returned id as
-`evidence`. An id that is missing, forgotten or not a memory id is rejected.
-`create_relation` accepts no `properties` on a space. `create_statement`'s
-`subject` is the subject **entity's UUID** (from `resolve_entity`), not the
-end-user subject `remember` takes.
+Assert a declared edge when you know both endpoints and have supporting
+memories. Send the relation fields with 1–8 distinct active memory ids in
+`evidence` on a created space. Optional `subject` sets the end user for the
+call and defaults to the connection's subject. Keep the returned relation id.
+On rejection, check the declaration, endpoint types and evidence. After an
+ambiguous outcome, inspect the endpoint's relations before sending another
+create.
 
-Prefer `remember` for anything a person said in prose. Extraction turns one
-sentence into several linked claims; asserting by hand gives you exactly what
-you typed and nothing more.
+## Correcting a claim in a created space
+
+Direct supersede, delete and retract operations below are refused on a created
+space. Stop on that refusal and use the source-memory workflow for corrections.
+
+1. Locate the memory that states the wrong fact and identify its duplicates.
+2. If another memory already states the right fact, `forget` the wrong one
+   by id and each id listed under its `collapsed`. Otherwise `remember` the
+   right fact with the appropriate end-user `subject` and those ids as `"replaces": ["<id>", ...]`.
+   State the fact, never that an earlier memory was wrong. See the
+   `brain-memory` guide for replacement limits and verification.
+3. Verify the memory change before reporting success or asserting a new typed
+   claim. If a `forget` is refused or fails, report the incomplete correction.
+
+## `supersede_statement`
+
+Where supported, send `statement_id` plus the full replacement statement
+fields and optional `evidence` (array of memory ids). Use this when a claim
+changed and its historical chain should survive. Verify the new current
+version. After a timeout, read the chain before retrying. On exact-space
+refusal, use the source-memory correction above.
+
+## `delete_statement`
+
+Where supported, tombstone a claim for audit using `{statement_id}` with
+optional `reason` and `message` (string). The retirement reasons for this
+tool, retraction and relation deletion are `source_memory_forgotten`,
+`user_request` (default), `schema_invalidation`, and `extractor_retraction`.
+Verify tombstone state before reporting success. On exact-space refusal,
+stop and explain that the direct deletion is unavailable.
+
+## `retract_statement`
+
+Where supported, mark a claim for delayed removal using `{statement_id}`
+with optional retirement `reason` and `message`. A receipt with
+`will_zero_at_unix_nanos` schedules removal. The worker is off by default and
+the tool describes a 30-day wait. If the space refuses retraction, stop.
+Rotate leaked credentials promptly and treat the retraction receipt as
+insufficient evidence of erasure.
+
+## `supersede_relation`
+
+Where supported, correct a typed edge using `relation_id` plus the full
+replacement relation fields. Verify the new edge and its chain links. After
+a timeout, inspect the edge before retrying. On exact-space refusal, correct
+the supporting memory using the workflow above.
+
+## `delete_relation`
+
+Where supported, tombstone an edge with `{relation_id}` and optional
+retirement `reason` and `message`. Verify tombstone state before reporting
+success. On exact-space refusal, stop and explain that direct deletion is
+unavailable.

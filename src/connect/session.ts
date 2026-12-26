@@ -45,7 +45,7 @@ export type Grant = {
   id: string;
   apiKey: string;
   namespace: string;
-  space: string | null;
+  space: string;
   backendUrl: string;
   /**
    * The hosted MCP endpoint, when the issuing deployment runs one.
@@ -369,9 +369,13 @@ export class ConnectClient {
     const response = await this.send(
       "POST",
       `/v1/connect/sessions/${session.sessionId}/claim`,
-      { secret: session.secret },
+      {
+        secret: session.secret,
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      },
     );
-    return parseGrant(await this.json(response), this.base);
+    return parseGrant(await this.json(response));
   }
 
   async reportApps(
@@ -568,15 +572,6 @@ type SessionWire = {
   expires_at: string;
 };
 
-type GrantWire = {
-  id: string;
-  api_key: string;
-  namespace: string;
-  space: string | null;
-  backend_url?: string;
-  mcp_url?: string;
-};
-
 /** A field-level validation failure, named for the message it produces. */
 function malformed(what: string): ConnectError {
   return new ConnectError(
@@ -587,18 +582,32 @@ function malformed(what: string): ConnectError {
 
 function requireString(source: Record<string, unknown>, field: string): string {
   const value = source[field];
-  if (typeof value !== "string" || value.trim() === "") {
+  if (
+    typeof value !== "string" ||
+    value.trim() === "" ||
+    /[^\x20-\x7e]/.test(value) ||
+    value !== value.trim()
+  ) {
     throw malformed(`"${field}"`);
   }
   return value;
 }
 
-function optionalString(
-  source: Record<string, unknown>,
-  field: string,
-): string | undefined {
-  const value = source[field];
-  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+export function deploymentUrl(value: string, field: string): string {
+  const url = URL.canParse(value) ? new URL(value) : undefined;
+  if (
+    !url ||
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    !/^https?:\/\//i.test(value) ||
+    /[\s\\]/.test(value) ||
+    ((field === "backend" || field === "backend_url") && url.search)
+  ) {
+    throw malformed(`a valid "${field}" URL`);
+  }
+  return value;
 }
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -629,30 +638,29 @@ export function parseSession(body: unknown): Session {
   };
 }
 
-/** Validate a `claim` response into a {@link Grant}. */
-export function parseGrant(body: unknown, fallbackBackend: string): Grant {
+/** Validate the endpoint fields shared by configuration and claims. */
+export function parseDeployment(body: unknown): Pick<Grant, "backendUrl" | "mcpUrl"> {
   const raw = asObject(body);
-  const wire: GrantWire = {
-    id: requireString(raw, "id"),
-    api_key: requireString(raw, "api_key"),
-    namespace: requireString(raw, "namespace"),
-    space: raw.space === null ? null : requireString(raw, "space"),
-    backend_url: optionalString(raw, "backend_url"),
-    mcp_url: optionalString(raw, "mcp_url"),
-  };
   return {
-    id: wire.id,
-    apiKey: wire.api_key,
-    namespace: wire.namespace,
-    space: wire.space,
-    // The server tells us where to point clients; falling back to the address
-    // we dialled is correct and not a guess, since that is the deployment that
-    // issued the key.
-    backendUrl: wire.backend_url ?? fallbackBackend,
-    // No fallback, on purpose — see `Grant.mcpUrl`. An absent endpoint is a
-    // deployment that hosts no MCP server, which is a real configuration and
-    // not a gap to paper over.
-    mcpUrl: wire.mcp_url,
+    backendUrl: deploymentUrl(requireString(raw, "backend_url"), "backend_url"),
+    mcpUrl:
+      raw.mcp_url === undefined || raw.mcp_url === null
+        ? undefined
+        : deploymentUrl(requireString(raw, "mcp_url"), "mcp_url"),
+  };
+}
+
+/** Validate a claim before it can configure an installer. */
+export function parseGrant(body: unknown): Grant {
+  const raw = asObject(body);
+  const apiKey = requireString(raw, "api_key");
+  if (apiKey.includes(" ")) throw malformed('a valid "api_key"');
+  return {
+    id: requireString(raw, "id"),
+    apiKey,
+    namespace: requireString(raw, "namespace"),
+    space: requireString(raw, "space"),
+    ...parseDeployment(raw),
   };
 }
 

@@ -1,16 +1,11 @@
 ---
 name: brain-schema
-description: Brain schema: listing or declaring entity types, predicates and relation types, and fixing an unknown-type rejection from create_entity or create_relation. Not needed for a plain remember or recall.
+description: "Inspect Brain schema, versions or extractors, declare entity types and predicates, or resolve an unknown-type error. Use for schema upload, replacement and removal. Use brain-memory for a plain remember or recall."
 ---
 
 # Brain schema
 
-The workspace declares the entity types, predicates and relation types that
-`create_entity` and `create_relation` are checked against.
-
-- Read first: `list_entity_types` (ids for `create_entity`), `get_schema`.
-- Add types with `validate_schema`, then `upload_schema`; it merges and cannot
-  remove or redefine a type.
-
-Removing a type, history and modelling advice are in
-[references/guide.md](references/guide.md).
+Read [the schema guide](references/guide.md) for scope, tool arguments and
+validation. Check the active schema before writing. In a created space set
+`scope: "space"` explicitly, validate additive changes, and preview the
+merge before committing. Get explicit consent for destructive changes.

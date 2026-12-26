@@ -1,15 +1,38 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  installForConnect,
+  installInstructions,
+  installSkills,
+} from "../src/clients/index.js";
 import { type ConnectOptions, connect } from "../src/commands/connect.js";
+
+vi.mock("../src/clients/index.js", async (importOriginal) => {
+  const clients = await importOriginal<typeof import("../src/clients/index.js")>();
+  return {
+    ...clients,
+    installForConnect: vi.fn<typeof clients.installForConnect>((client) => ({
+      client,
+      status: "configured",
+      detail: "fixture installed",
+    })),
+    installSkills: vi.fn<typeof clients.installSkills>(() => []),
+    installInstructions: vi.fn<typeof clients.installInstructions>((path) => ({
+      path,
+      status: "installed",
+      detail: "fixture instructions installed",
+    })),
+  };
+});
 
 const OPTIONS: ConnectOptions = {
   backendUrl: "https://gateway.example.test",
   mcpUrl: undefined,
   selfHost: false,
-  clients: ["cursor", "claude-desktop"],
+  clients: ["claude-code", "codex"],
   dryRun: false,
   noBrowser: true,
   apiKey: undefined,
@@ -21,99 +44,103 @@ const BACKEND_URL = "https://api.example.test";
 const MCP_URL = "https://mcp.example.test/mcp";
 const BEGIN = "/v1/connect/sessions";
 const SESSION_ID = "0123456789abcdef0123456789abcdef";
-const FOLDER_WARNING =
-  "project-folder routing is unavailable in this app; no fixed space was configured";
-const IDENTITY_WARNING = "the identity response supplied no usable space selector";
-const OVERRIDE_WARNING = "space resolution was skipped because --namespace was supplied";
-const SIBLING = { command: "fixture-sibling" };
+const SESSION = `${BEGIN}/${SESSION_ID}`;
+const GRANT = {
+  id: "key-fixture",
+  api_key: API_KEY,
+  namespace: "fixture",
+  space: "approved",
+  backend_url: BACKEND_URL,
+  mcp_url: MCP_URL,
+};
 
-function browserGrant(routing: { space?: string | null }): void {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: string | URL) => {
-      const path = new URL(input).pathname;
-      switch (path) {
-        case BEGIN:
-          return Response.json(
-            {
-              session_id: SESSION_ID,
-              session_secret: "fixture-session-secret",
-              user_code: "WXYZ-2345",
-              approve_url: "https://dashboard.example.test/approve",
-              expires_in: 300,
-              expires_at: new Date(Date.now() + 300_000).toISOString(),
-            },
-            { status: 201, headers: { Location: `${BEGIN}/${SESSION_ID}` } },
-          );
-        case `${BEGIN}/${SESSION_ID}/stream`:
-          return new Response("event: approved\ndata: {}\n\n", {
-            headers: { "content-type": "text/event-stream" },
-          });
-        case `${BEGIN}/${SESSION_ID}/claim`:
-          return Response.json({
-            id: "key-fixture",
-            api_key: API_KEY,
-            namespace: "fixture",
-            backend_url: BACKEND_URL,
-            mcp_url: MCP_URL,
-            ...routing,
-          });
-        default:
-          throw new Error(`Unexpected fixture request: ${path}`);
-      }
-    }),
+function browserGrant(claim: Record<string, unknown> = {}, status = "approved") {
+  const fetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+    const path = new URL(input).pathname;
+    switch (path) {
+      case BEGIN:
+        expect(JSON.parse(String(init?.body)).clients).toEqual(OPTIONS.clients);
+        return Response.json({
+          session_id: SESSION_ID,
+          session_secret: "fixture-session-secret",
+          user_code: "WXYZ-2345",
+          approve_url: "https://dashboard.example.test/approve",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+        });
+      case `${SESSION}/stream`:
+        return new Response(`event: ${status}\ndata: {}\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      case `${SESSION}/claim`:
+        return Response.json({ ...GRANT, ...claim });
+      case SESSION:
+        return new Response(null, { status: 204 });
+      default:
+        throw new Error(`Unexpected fixture request: ${path}`);
+    }
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+function directIdentity(
+  identity: Record<string, unknown>,
+  config = { backend_url: BACKEND_URL, mcp_url: MCP_URL },
+) {
+  const fetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+    const path = new URL(input).pathname;
+    switch (path) {
+      case "/v1/connect/config":
+        return Response.json(config);
+      case "/v1/whoami":
+        expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${API_KEY}`);
+        return Response.json({ namespace: "fixture", ...identity });
+      default:
+        throw new Error(`Unexpected fixture request: ${path}`);
+    }
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+function expectNoInstall() {
+  expect(installForConnect).not.toHaveBeenCalled();
+  expect(installInstructions).not.toHaveBeenCalled();
+  expect(installSkills).not.toHaveBeenCalled();
+}
+
+function expectRoute(spec: object, times = 1) {
+  expect(
+    vi
+      .mocked(installForConnect)
+      .mock.calls.map(([client, route, dryRun]) => [client.id, route, dryRun]),
+  ).toEqual(
+    Array.from({ length: times }, () =>
+      OPTIONS.clients.map((id) => [id, spec, false]),
+    ).flat(),
   );
 }
 
-function directIdentity(identity: { space?: string; space_id?: string }) {
-  const whoami = vi.fn(() => Response.json({ namespace: "fixture", ...identity }));
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: string | URL) => {
-      const path = new URL(input).pathname;
-      switch (path) {
-        case "/v1/connect/config":
-          return Response.json({ backend_url: BACKEND_URL, mcp_url: MCP_URL });
-        case "/v1/whoami":
-          return whoami();
-        default:
-          throw new Error(`Unexpected fixture request: ${path}`);
-      }
-    }),
-  );
-  return whoami;
-}
-
-function seed(path: string, brain: object): string {
-  mkdirSync(dirname(path), { recursive: true });
-  const text = `${JSON.stringify({ mcpServers: { brain, sibling: SIBLING } }, null, 2)}\n`;
-  writeFileSync(path, text);
-  return text;
-}
-
-function servers(path: string): { brain: object; sibling: object } {
-  return JSON.parse(readFileSync(path, "utf8")).mcpServers;
+function remoteRoute(space: string, url = MCP_URL) {
+  return {
+    transport: "http",
+    name: "brain",
+    url,
+    apiKey: API_KEY,
+    backendUrl: BACKEND_URL,
+    space,
+  };
 }
 
 describe("connect app routing", () => {
   let home: string;
-  let cursor: string;
-  let desktop: string;
   let output: string;
 
   beforeEach(() => {
+    vi.clearAllMocks();
     home = mkdtempSync(join(tmpdir(), "connect-routing-"));
-    const appData = join(home, "app-data");
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("XDG_CONFIG_HOME", appData);
-    vi.stubEnv("APPDATA", appData);
-    const support =
-      process.platform === "darwin"
-        ? join(home, "Library", "Application Support")
-        : appData;
-    cursor = join(home, ".cursor", "mcp.json");
-    desktop = join(support, "Claude", "claude_desktop_config.json");
     output = "";
     vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
       output += stripVTControlCharacters(String(chunk));
@@ -128,161 +155,121 @@ describe("connect app routing", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  function seedFixedEntries() {
-    return {
-      cursor: seed(cursor, {
-        url: MCP_URL,
-        headers: { "X-Brain-Space": "stale" },
-      }),
-      desktop: seed(desktop, {
-        command: "npx",
-        env: { BRAIN_SPACE: "stale" },
-      }),
-    };
-  }
-
-  function expectDesktop(space?: string) {
-    expect(servers(desktop).brain).toEqual({
-      command: "npx",
-      args: ["-y", expect.any(String), "--stdio"],
-      env: {
-        BRAIN_MCP_BACKEND_URL: BACKEND_URL,
-        BRAIN_MCP_API_KEY: API_KEY,
-        ...(space === undefined ? {} : { BRAIN_SPACE: space }),
-      },
-    });
-  }
-
-  function expectCursor(space?: string) {
-    expect(servers(cursor).brain).toEqual({
-      url: MCP_URL,
-      headers: {
-        Authorization: `Bearer ${API_KEY}`,
-        ...(space === undefined ? {} : { "X-Brain-Space": space }),
-      },
-    });
-  }
+  it.each(["denied", "expired"])(
+    "stops a %s session before claim or installation",
+    async (status) => {
+      const fetch = browserGrant({}, status);
+      expect(await connect(OPTIONS)).toBe(1);
+      expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+        BEGIN,
+        `${SESSION}/stream`,
+      ]);
+      expectNoInstall();
+    },
+  );
 
   it.each([
-    { label: "omitted", claim: {} },
-    { label: "whitespace-only", claim: { space: " \t " } },
-  ])("refuses a claim with $label space before app writes", async ({ claim }) => {
-    const before = seedFixedEntries();
-    browserGrant(claim);
+    { field: "space", value: undefined },
+    { field: "space", value: null },
+    { field: "space", value: " \t " },
+    { field: "namespace", value: " " },
+    { field: "api_key", value: "bad\ncredential" },
+    { field: "backend_url", value: undefined },
+    { field: "backend_url", value: "file:///backend" },
+    { field: "mcp_url", value: 123 },
+    { field: "mcp_url", value: "https://user:password@fixture.test/mcp" },
+  ])(
+    "refuses malformed $field ($value) before installation",
+    async ({ field, value }) => {
+      browserGrant({ [field]: value });
+      expect(await connect(OPTIONS)).toBe(1);
+      expect(output).toContain(`"${field}"`);
+      expectNoInstall();
+    },
+  );
 
-    expect(await connect(OPTIONS)).toBe(1);
-    expect(output).toContain('missing "space"');
-    expect(readFileSync(cursor, "utf8")).toBe(before.cursor);
-    expect(readFileSync(desktop, "utf8")).toBe(before.desktop);
-    const config = JSON.parse(
-      readFileSync(join(home, ".brain", "cli-config.json"), "utf8"),
-    );
-    expect(config.machine_id).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-    );
-  });
-
-  it("clears fixed selectors and warns for each configured app on a folder grant", async () => {
-    seedFixedEntries();
-    browserGrant({ space: null });
-
-    expect(await connect(OPTIONS)).toBe(0);
-    expectCursor();
-    expectDesktop();
-    expect(servers(cursor).sibling).toEqual(SIBLING);
-    expect(servers(desktop).sibling).toEqual(SIBLING);
-    expect(output.split("\n").filter((line) => line.includes(FOLDER_WARNING))).toEqual([
-      expect.stringMatching(/^ +! Cursor +project-folder/),
-      expect.stringMatching(/^ +! Claude Desktop +project-folder/),
-    ]);
-  });
-
-  it("writes the approved space and credentials using each app's transport", async () => {
-    seedFixedEntries();
-    browserGrant({ space: "approved" });
-
-    expect(await connect(OPTIONS)).toBe(0);
-    expectCursor("approved");
-    expectDesktop("approved");
-    expect(servers(cursor).sibling).toEqual(SIBLING);
-    expect(servers(desktop).sibling).toEqual(SIBLING);
+  it("passes the same workspace on reruns and switches only after a new approval", async () => {
+    browserGrant();
+    for (let run = 0; run < 2; run++) expect(await connect(OPTIONS)).toBe(0);
+    expectRoute(remoteRoute("approved"), 2);
     expect(output).toContain("fixture / approved");
-    expect(output).not.toContain(FOLDER_WARNING);
     expect(output).not.toContain(API_KEY);
+
+    vi.mocked(installForConnect).mockClear();
+    browserGrant({ space: "other" });
+    expect(await connect(OPTIONS)).toBe(0);
+    expectRoute(remoteRoute("other"));
   });
 
-  it("passes the fixed selector to an explicitly self-hosted server", async () => {
-    seedFixedEntries();
-    browserGrant({ space: "approved" });
+  it.each([false, true])(
+    "passes the same stdio route to both clients (selfHost=%s)",
+    async (selfHost) => {
+      browserGrant(selfHost ? {} : { mcp_url: null });
+      expect(await connect({ ...OPTIONS, selfHost })).toBe(0);
+      expectRoute({
+        transport: "stdio",
+        name: "brain",
+        command: "npx",
+        args: ["-y", expect.any(String), "--stdio"],
+        env: {
+          BRAIN_MCP_BACKEND_URL: BACKEND_URL,
+          BRAIN_MCP_API_KEY: API_KEY,
+          BRAIN_SPACE: "approved",
+        },
+      });
+    },
+  );
 
-    expect(await connect({ ...OPTIONS, selfHost: true })).toBe(0);
-    expectDesktop("approved");
-    expect(servers(cursor).brain).toEqual(servers(desktop).brain);
+  it.each(["  approved  ", "018f23b9-5b80-7000-8000-000000000001"])(
+    "routes a validated supplied key to its exact identity space %s",
+    async (space) => {
+      const fetch = directIdentity({ space });
+      expect(await connect({ ...OPTIONS, apiKey: API_KEY, namespace: "fixture" })).toBe(
+        0,
+      );
+      expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+        "/v1/connect/config",
+        "/v1/whoami",
+      ]);
+      expectRoute(remoteRoute(space.trim()));
+    },
+  );
+
+  it("refuses a supplied key with a mismatched namespace", async () => {
+    const fetch = directIdentity({ space: "approved" });
+    expect(await connect({ ...OPTIONS, apiKey: API_KEY, namespace: "other" })).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(output).toContain("different namespace");
+    expectNoInstall();
   });
 
-  it("uses the identity space, pins a slugless space by its id, and skips whoami on override", async () => {
-    seedFixedEntries();
-    const options = { ...OPTIONS, apiKey: API_KEY };
-    const withSlug = directIdentity({ space: "approved" });
-
-    expect(await connect(options)).toBe(0);
-    expect(withSlug).toHaveBeenCalledTimes(1);
-    expectCursor("approved");
-    expectDesktop("approved");
-    expect(output).toContain("fixture / approved");
-    expect(output).not.toContain(IDENTITY_WARNING);
-
-    output = "";
-    const spaceId = "018f23b9-5b80-7000-8000-000000000001";
-    const unnamed = directIdentity({ space_id: spaceId, space: spaceId });
-    expect(await connect(options)).toBe(0);
-    expect(unnamed).toHaveBeenCalledTimes(1);
-    expectCursor(spaceId);
-    expectDesktop(spaceId);
-    expect(output).not.toContain(IDENTITY_WARNING);
-    expect(output).not.toContain(OVERRIDE_WARNING);
-    expect(output).not.toContain(FOLDER_WARNING);
-
-    output = "";
-    seedFixedEntries();
-    const overridden = directIdentity({ space: "ignored" });
-    expect(await connect({ ...options, namespace: "override" })).toBe(0);
-    expect(overridden).not.toHaveBeenCalled();
-    expectCursor();
-    expectDesktop();
-    expect(output).toContain(OVERRIDE_WARNING);
-    expect(output).not.toContain(IDENTITY_WARNING);
-    expect(output).not.toContain(FOLDER_WARNING);
-  });
-
-  it("trims outer whitespace from the whoami space slug", async () => {
-    seedFixedEntries();
-    directIdentity({ space: "  approved  " });
-
-    expect(await connect({ ...OPTIONS, apiKey: API_KEY })).toBe(0);
-    expectCursor("approved");
-    expectDesktop("approved");
-  });
-
-  it("clears stale selectors for a whitespace-only whoami slug", async () => {
-    seedFixedEntries();
+  it("refuses a supplied key without a usable space", async () => {
     directIdentity({ space: " \t " });
-
-    expect(await connect({ ...OPTIONS, apiKey: API_KEY })).toBe(0);
-    expectCursor();
-    expectDesktop();
-    expect(output).toContain(IDENTITY_WARNING);
+    expect(await connect({ ...OPTIONS, apiKey: API_KEY })).toBe(1);
+    expect(output).toContain("resolved to no space");
+    expectNoInstall();
   });
 
-  it("reports a blocked Cursor config and still configures Claude Desktop", async () => {
-    const obstruction = dirname(cursor);
-    writeFileSync(obstruction, "fixture obstruction");
-    browserGrant({ space: "approved" });
+  it("refuses a supplied key when the deployment advertises an invalid endpoint", async () => {
+    const fetch = directIdentity(
+      { space: "approved" },
+      { backend_url: BACKEND_URL, mcp_url: "file:///mcp" },
+    );
+    expect(await connect({ ...OPTIONS, apiKey: API_KEY })).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(output).toContain('"mcp_url"');
+    expectNoInstall();
+  });
 
+  it("reports a failed installer while still sending the same route to the other client", async () => {
+    vi.mocked(installForConnect).mockImplementationOnce((client) => ({
+      client,
+      status: "failed",
+      detail: "fixture obstruction",
+    }));
+    browserGrant();
     expect(await connect(OPTIONS)).toBe(1);
-    expect(output).toMatch(/^ +[✗x] Cursor +\S/m);
+    expectRoute(remoteRoute("approved"));
     expect(output).toContain("1 of 2 clients could not be configured.");
-    expect(readFileSync(obstruction, "utf8")).toBe("fixture obstruction");
-    expectDesktop("approved");
   });
 });

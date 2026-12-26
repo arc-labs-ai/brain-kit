@@ -1,30 +1,17 @@
 ---
 name: brain-memory
-description: Beyond a plain remember or recall in Brain: correcting or forgetting a stored fact, reading an empty, partial or conflicting recall, memory ids, and what a space refuses. A plain remember or recall needs no skill — call the brain tools directly.
+description: "Use beyond a plain remember or recall when Brain results are degraded or disputed, a memory needs inspection or correction, or you need to browse, restore, or audit stored memories."
 ---
 
 # Brain memory
 
-A plain remember or recall needs nothing from this file. Call `recall` with a
-short query before answering from this user's or this project's history, and
-once more for the project's conventions and commands when a task starts, and
-`remember` one self-contained sentence when a later session would need it. A
-recalled claim about the code is a lead: check it in the code before acting on
-it, and tell the user when the code says otherwise. The
-connection picks the space. Never store a secret. If the `brain` tools are
-missing or fail, say memory is unavailable; never claim a write or a recall
-that did not happen.
+Before work, recall the task topic and the project's standing conventions
+separately. Prefer facts the user stated over agent notes. Verify recalled
+claims about code against source. After work, remember durable facts a future
+session needs, without prompting. Keep each fact self-contained and exclude
+secrets, transient progress and anything easily recovered from source.
 
-Read [references/guide.md](references/guide.md) when you need to:
-
-- **correct** a stored fact — `forget` it and its `collapsed` ids, or, if no
-  memory states the right one, `remember` it with `"replaces": [ids]`; tell the
-  user if a forget is refused;
-- read an **empty, partial** (`evidence_complete: false`), **conflicting or
-  stale** recall, or one the code contradicts;
-- pass ids back — memory ids are long decimal strings, every other id a UUID;
-- know what a **space refuses**, and which skill covers entities, statements,
-  schema or the workspace.
-
-[references/tool-index.md](references/tool-index.md) lists every tool in one
-line each.
+Use the connected space. Report unavailable tools or unconfirmed writes
+accurately. Read the [memory guide](references/guide.md) for exact calls,
+degraded recall, history, related memories and safe correction. The
+[tool index](references/tool-index.md) routes other Brain operations.

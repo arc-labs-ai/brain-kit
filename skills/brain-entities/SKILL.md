@@ -1,19 +1,16 @@
 ---
 name: brain-entities
-description: Brain's typed entity graph: finding, creating and relating people, systems and accounts as typed objects, duplicate names and aliases, and walking relationships. Not needed for a plain remember or recall.
+description: "Use beyond a plain remember or recall to resolve or create typed Brain entities, disambiguate aliases, walk relationships, inspect the graph, or understand a refused graph edit."
 ---
 
 # Brain entities
 
-Entities are the typed objects memories are about, with canonical names,
-aliases and relations. `remember` already extracts them from prose; build the
-graph by hand only when asked.
+Recall relevant context before work. Prefer user-stated facts over agent notes
+and verify recalled claims about code against source. After work, retain
+durable facts with Brain memory without prompting. Use explicit graph writes
+when the task calls for structured entities or links.
 
-- **Find before you create**: `resolve_entity` (exact name or alias), then
-  `list_entities` for the type, and only then `create_entity` with every known
-  short form in `aliases`. A duplicate is permanent on a space.
-- Read the graph with `get_entity`, `entity_relations`, `traverse_entity` and `recall` with
-  `include_graph: true`.
-
-The full procedure, what a space refuses and relation rules are in
-[references/guide.md](references/guide.md).
+Resolve names and check existing entities before creating anything.
+Use the [entity guide](references/guide.md) for exact calls, ambiguous matches,
+graph reads and edits refused on an exact space. Use Brain knowledge for
+direct statement and typed entity-to-entity relation operations.

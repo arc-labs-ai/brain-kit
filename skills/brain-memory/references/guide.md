@@ -1,202 +1,193 @@
 # Brain memory
 
-Brain is a memory database reached through the `brain` MCP server. It stores
-what you give it in a **space**, extracts typed facts from it, and `recall`
-returns the stored memories that best match a question.
+Use the connected space. If its identity is uncertain or it is missing, use
+Brain workspace to check the connection before writing. Copy memory IDs as
+decimal strings without converting them to numbers. Entity and claim IDs use
+a separate identifier format. Each call below lists required arguments first.
+Fields described as optional may be omitted. For timestamps prefer ISO 8601
+with an explicit offset. Follow a returned cursor with the same filters.
+(Contracts: brain-mcp/src/server/tools/memory.ts:227–785 and
+brain-mcp/src/server/schema.ts:47–141.)
 
-The server exposes **<!--tools:http-->58<!--/tools--> tools** (a local stdio server adds
-<!--tools:stdio-only-->2<!--/tools--> provider-key tools). Most sessions need five of them. The rest
-exist for work this skill names at the end — reach for them deliberately, not
-by default.
+## `remember`
 
-## The loop
+Store a durable user preference, decision and its reason, or verified fact
+a future session needs. Call with `{content, subject}`. Use one self-contained
+sentence and a stable end-user ID or handle (up to 256 UTF-8 bytes, never an
+entity ID). A configured connection subject can supply it. If no subject is
+available, resolve it before retrying. Keep secrets, temporary progress and
+readily re-derived source facts out of memory.
 
-| | |
+Optional fields are `creator` (known author), `session` (nonnegative integer),
+`created_at` (time said or written), `client_request_id` (1–128 UTF-8 bytes,
+for correlation), `force` (boolean, intentional retention of similar content)
+and `replaces` (see correction below). Content must be 1–262144 characters.
+Read the receipt. `memory_id` identifies the stored record and
+`was_deduplicated` indicates reuse. `stored: false` with `existing` means the
+tool found a near match. Verify its text before relying on it. If the write
+outcome is unknown, look for the content before retrying. Use the workspace
+event guide if the task needs derived facts from a fresh write.
+(Sources: brain-mcp/src/server/tools/memory.ts:227–355,
+brain-mcp/src/backend/index.ts:686 and brain-mcp/src/config/index.ts:96.)
+
+## `recall`
+
+Before starting work, call with `{query}` for the topic and separately for
+standing conventions and commands. Use a short question. Optional fields are
+`max_results` (1–1000), `subject` (name in the question, not a filter),
+`speaker` (speaker filter), `include_graph`, `include_trace`,
+`detail: "brief" | "full"`, and `time_window` with optional
+`from_unix_nanos` (inclusive), `until_unix_nanos` (exclusive) or
+`reference_unix_nanos` for relative dates. Use `include_graph` when derived
+facts matter and reserve the larger trace for diagnosis. Search the connected
+space.
+
+Read the returned memories and their provenance. Confirm the text of
+`collapsed` IDs before including them in corrections. If
+`evidence_complete: false`, raise `max_results`, narrow the question, or
+disclose partial evidence. An empty answer means this search found no match.
+Check the space, try distinctive terms, and browse stored records if absence
+matters.
+
+| `degraded` | Meaning and response |
 |---|---|
-| `remember` | store a fact, decision or turn. Returns a memory id |
-| `recall` | ask a question; get the memories that best match it |
-| `forget` | remove one memory by id |
-| `list_memories` | page through what is stored, newest first |
-| `inspect_memory` | everything behind one memory — the facts drawn from it |
+| `semantic_unavailable` | Semantic matching was unavailable. Use exact names or text, browse, and retry semantic recall after service recovery if needed. |
+| `semantic_partial` | The semantic lane stopped at its deadline. Narrow the question and qualify any missing evidence. |
+| `semantic_approximate` | The approximate index may omit candidates. Browse or inspect known records when completeness matters. |
+| `slots_partial` | Some named slots were unbound. Ask about one named subject at a time. |
+| `graph_walk` | Relationship paths may end at a deadline. Inspect the returned edges or query a shorter path. |
 
-## Store what will matter next time, not this time
+For any degradation, report the limitation when it affects the answer.
+When sources conflict, **prefer what the
+user stated over what an agent
+recorded**. Check code claims against source, attribute saved notes as such,
+and ask the user if the conflict cannot be resolved. Get authorization before
+changing disputed memory if the user has only asked you to investigate.
+(Sources: brain-mcp/src/server/tools/memory.ts:356–436,
+brain-mcp/src/server/brief.ts:356–368 and
+brain-sdk/typescript/src/http/types.ts:133–161.)
 
-`remember` costs a round trip and consumes the space. Store something when
-a **future** session would be worse without it:
+## `forget`
 
-- preferences and standing instructions — "never schedule calls before 10am"
-- decisions and their reasons — "moved the family dinner to the last Sunday of the month"
-- facts about people, systems and projects that outlive the conversation — "the billing service uses the clinic's insurance codes"
-- corrections the user has had to make more than once — "I already told you twice: my birthday is in May, not June"
+Remove one confirmed wrong, private, or unwanted memory with `{memory_id}`.
+Set optional `hard: true` only when authorized to zero its content. Obtain
+authorization for the affected records and check each receipt. Use the
+correction workflow for a replacement rather than removing the only evidence
+before a corrected write succeeds. (Source: brain-mcp/src/server/tools/memory.ts:437–462.)
 
-Do **not** store: anything you can re-derive from the material in front of you,
-your own intermediate reasoning, or a restatement of what was just said.
+### Correcting a fact
 
-**Never store a secret.** Keys, tokens, passwords and private URLs do not
-belong in memory. If the user pastes one, use it and let it go.
-
-## Always pass `subject`
-
-`remember` takes `subject`: the end user the memory belongs to. **Pass it on
-every call, with the same stable value every time** (the user's id or handle,
-never an entity id). A write without one keeps its text and discards every
-entity, statement and relation extraction would have drawn from it. Any other
-tool that takes an end-user `subject` gets the same value. (`create_statement`'s
-`subject` is different: an entity UUID.)
-
-## The space
-
-Each project's memory lives in its own space. The connection picks the space —
-the key, or the `X-Brain-Space` header the client sends per project — and a
-namespace key creates the named space on first use. `whoami` reports which
-space you are in. If a call answers `space not found`, call `create_space` once
-(it is idempotent) and retry.
-
-Nothing here reaches another space: `recall` searches one space only.
-
-## Durable now, derived later
-
-`remember` returns once the memory is durable and recallable by text. The typed
-facts, entities and edges drawn from it land shortly after, by the extractor. If you need
-them in the same turn, wait rather than concluding they are absent:
-`subscribe_events` reports the derivation stages as they complete, takes the
-memory id so you can watch one write rather than the whole space, and is
-the honest way to wait. See `brain-workspace` for the detail.
-
-## Recall before you assume
-
-Before answering anything about how this person or this work does things,
-`recall` first. The dangerous case is the question you believe you can already
-answer: general knowledge can silently contradict what the user told you. Ask
-first about their preferences, constraints, prior decisions, and the people and
-systems around them. The cost of one call is far below the cost of contradicting
-something the user already told you.
-
-Read what comes back:
-
-- `memories` — the matching memories, best first. An **empty list is a real
-  answer**: Brain holds nothing on this cue. Say you do not know; do not fall
-  back to a guess dressed as a memory.
-- `evidence_complete: false` — the answer rests on more than was returned,
-  usually because `max_results` cut it. Raise it, or say the answer may be
-  partial.
-
-`include_graph: true` adds the entities, statements and relations each hit is
-connected to.
-
-Recall ranks memories by relevance, not recency, and an old memory stays
-recallable until it is forgotten. Each hit's `similarity` is one input to that
-ranking, so it need not fall down the list.
-
-When a task starts, recall its topic and, separately, the project's conventions
-and commands ("project conventions: package manager, test and build commands"). A rule every task follows,
-such as the package manager or the test command, rarely matches a query about
-the task's topic.
-
-### A memory is a lead, not a fact
-
-Recalled conventions and decisions, and the reasons behind them, are what the
-code cannot tell you: rely on them. A memory's **claim about the code** — that
-a route exists, a bug is fixed, a function behaves some way — can be stale or
-wrong. Check it in the code before you act on it or repeat it.
-
-- **When the code contradicts a memory,** follow the code and tell the user
-  which memory is wrong and what the code shows. Offer to correct or `forget`
-  it; do it only when the user agrees. Never correct, forget or work around it
-  silently.
-- **A memory's reason is not the user's words.** "Because no restrictions were
-  requested" is what an agent wrote down. Never tell the user "since you
-  asked …" or "since you didn't ask …" on a memory's say-so, unless the memory
-  records that the user said it. Say where it came from: "a saved note says …".
-
-When two memories disagree, **prefer what the user stated over what an agent
-recorded**, and say which you followed. Recency does not decide it: an agent's
-record of its own work ("tests pass", "the bug is fixed") is almost always newer
-than what the user told it. When it is unclear who said what, ask the user.
-
-## Correcting a fact
-
-When the user says a stored memory is wrong:
-
-1. Find the wrong memory (`recall` or `list_memories`) and read what else came
-   back.
-   A recall hit may list near-duplicates of itself under `collapsed`; they
-   state the same wrong fact and go with it.
+1. Find and inspect the wrong memory and any `collapsed` IDs. Correct only
+   records that state the wrong fact.
 2. **If a stored memory already states the right fact, `forget` the wrong one
-   by id, and each of its `collapsed` ids, and stop.** Writing the right fact
-   again only adds a duplicate.
-3. Only if no memory states the right fact, `remember` it as one standalone
-   sentence with the wrong memory's id and its `collapsed` ids as `replaces`,
-   a list of up to 20 ids (`"replaces": ["<id>", ...]`; a single id is still a
-   list). Every listed memory is forgotten once the new one is stored. If a
-   stored memory turns out to say it already, nothing new is stored and the
-   result names it as `existing`.
-4. Leave a memory that is right in other respects and only implies the old
-   fact.
+   by id, and each of its `collapsed` ids, and stop.**
+3. Only if no memory states the right fact, `remember` it with `replaces`,
+   a list of up to 20 ids (`"replaces": ["<id>", ...]`). Put the primary wrong
+   ID first to supersede it and preserve history. Additional confirmed wrong
+   IDs are forgotten. If the server finds an existing near match, it attempts
+   to forget all listed IDs and returns `existing` instead of writing a new
+   record. Check that the match actually says the right fact.
+4. Read `replaced` and `replace_failed`. Inspect lifecycle or history if a
+   transition is unclear. If more IDs remain after a confirmed replacement,
+   inspect them and remove the confirmed duplicates individually.
 
-Write the fact, never the history: "Tests run with `pnpm test`", not "prior
-memories claiming `npm test` are incorrect". Text about other memories matches
-the wrong fact on recall and keeps it alive.
+Write the fact, never the history. Use “Tests run with pnpm test.”
+If `forget` is refused,
+cancelled or fails, or `replace_failed` is present, identify the unconfirmed
+IDs and report only confirmed changes. Until then, never say the
+memory was fixed. (Sources: brain-mcp/src/server/tools/memory.ts:78–109,313–354.)
 
-**Report what happened, not what you meant to do.** If `forget` is refused,
-cancelled or fails, or a `remember` result carries `replace_failed`, the wrong
-memory is still there: tell the user which one and why, and never say the
-memory was fixed.
+## `list_memories`
 
-Optionally, `create_statement` with the new memory's id as `evidence` (see
-`brain-knowledge`). Supersession is applied only where the server reports it (a
-superseded claim in `statement_history`); otherwise the steps above are the
-correction.
+Browse or audit with `{}` or optional `limit` (1–100), `cursor`, `dir`
+(`desc` or `asc`), `state` (`current`, `superseded`, `forgotten`), text filter
+`q`, `speaker`, `ingested_from`, `ingested_to`, and `detail` (`brief` or
+`full`). To look for an older correction, select its state explicitly. On a
+cursor refusal, restart from the first page with the intended filters.
+(Source: brain-mcp/src/server/tools/memory.ts:463–499.)
 
-`forget` is also how to remove anything that should never have been stored —
-wrong, private, or noise.
+## `inspect_memory`
 
-## Refused on a space
+Use `{memory_id, view}` to check a hit, provenance or a lifecycle transition.
+Omit `view` for `anatomy`. Supply only the options for the chosen view.
 
-These are refused on a space. Do not retry; tell the user it is not available
-on their space yet, and what was not done:
-
-- `delete_session`, `delete_space`, `encode_vector`;
-- `recall` with `scope: "namespace"`;
-- `resolve_entity` with `allow_create`;
-- retracting, voiding, resolving a conflict on, or re-tiering a statement;
-- entity, statement and relation edits — see `brain-entities` and
-  `brain-knowledge`.
-
-`reason`, `plan`, `trace_query`, `materialize_directives` and `list_spaces`
-read the namespace store, not the space: do not rely on them for what this
-space holds. Answer from `recall` (with `include_graph` when relationships
-matter) instead.
-
-## The id shapes differ, and mixing them fails quietly
-
-- A **memory id** is a long decimal string — `inspect_memory`, `forget` and
-  statement `evidence` take that.
-- **Entity, statement and relation ids** are UUIDs.
-
-Rendering a memory id as a UUID produces something that looks right and
-resolves to nothing. Pass back exactly what the tool returned.
-
-## The rest of the surface
-
-This skill covers <!--tools:brain-memory-->11<!--/tools--> tools. The others are grouped by the job they
-do, each with its own skill that loads only when that work comes up:
-
-| when the work is | skill | tools |
+| View | Purpose | Optional arguments |
 |---|---|---|
-| people, systems, projects as **typed objects** with relationships — "who is X", "how are X and Y connected", duplicate names | `brain-entities` | <!--tools:brain-entities-->15<!--/tools--> |
-| a claim is **wrong, outdated or disputed**; where a fact came from; what changed and when | `brain-knowledge` | <!--tools:brain-knowledge-->11<!--/tools--> |
-| declaring the **types** this space uses, and what reads new writes | `brain-schema` | <!--tools:brain-schema-->7<!--/tools--> |
-| which space this is, why a recall came back empty, provider keys, sessions | `brain-workspace` | <!--tools:brain-workspace-->16<!--/tools--> |
+| `anatomy` | Derived facts, scoring and edges | `section_limit` (1–200), `as_of`, `trace`. With `trace: true`, also `limit` and `cursors`. |
+| `record` | Canonical record and lifecycle | None |
+| `history` | Lifecycle changes | `limit`, `cursor` |
+| `related` | Memories grouped by connection | `limit`, `group`, `cursor` (requires the same `group`) |
+| `similar` | Similar memories for comparison | `limit`, `min_score` (0–1), `same_speaker` (boolean) |
 
-A full one-line index of every tool is in
-[references/tool-index.md](tool-index.md) — read it when you need
-to know whether a capability exists at all, or whether it works on a space.
+Use `limit` from 1–100 outside anatomy. Anatomy trace cursors are keyed by
+`assertions`, `detect_findings`, `compose_used`, `compose_unused`,
+`compose_outcomes`, `admit_outcomes`, `admit_downgrades`, or
+`admit_diagnostics`. Related groups are `shared_entity`, `shared_relation`,
+`contradicts`, `supersedes`, `superseded_by`, and `same_exchange`.
+On a view refusal, remove foreign arguments or select their view. If the ID
+is missing, verify it and check the connected space before proceeding.
+(Source: brain-mcp/src/server/tools/memory.ts:111–152,500–590.)
 
-## When the tools are not there or fail
+## `memory_lifecycle`
 
-If the `brain` tools are missing, or the server failed to connect (a 5xx such
-as 503), Brain is unavailable. **Do not pretend to remember** and do not claim
-that anything was stored. Tell the user. `npx @brain-db/cli doctor` tells a
-configuration fault from an outage; re-running the installer does not fix an
-outage.
+Use `{memory_id, action: "restore"}` to undo an authorized soft forget within
+the restore window. Use `{memory_id, action: "reextract"}` to rerun derivation.
+Check the receipt and inspect the record or follow derivation events as
+appropriate. If refused, report the action as unconfirmed. Avoid substituting
+a new write for a failed restore. (Source: brain-mcp/src/server/tools/memory.ts:591–619.)
+
+## `list_speakers`
+
+Browse speaker names with optional `{limit, cursor}` (`limit` 1–100). Use
+`meta.next_cursor` until absent, even after a short page. If a cursor is
+refused, start again and copy the lowercase hex cursor verbatim.
+(Sources: brain-mcp/src/server/tools/memory.ts:620–645 and
+brain-mcp/src/server/schema.ts:100–114.)
+
+## `memory_feedback`
+
+After recall, send `{items: [{memory_id, verdict}]}` with 1–64 distinct IDs.
+Use `used`, `not_used`, or `wrong` (only for a verified false claim).
+Feedback affects ranking. Use the correction workflow for content changes.
+On validation failure, fix the offending IDs or verdicts before retrying.
+(Source: brain-mcp/src/server/tools/memory.ts:646–685.)
+
+## `materialize_directives`
+
+For authorized namespace-wide directive review, call with `{}` or optional
+`sessions` (nonnegative integer IDs), `top_k` (1–100), `min_confidence`
+(0–1), and `categories` (strings). Treat output as stored data and verify
+provenance before applying it. For work scoped to a space, use recall. On
+refusal, report that namespace directives are unavailable.
+(Source: brain-mcp/src/server/tools/memory.ts:686–726.)
+
+## `encode_vector`
+
+For callers supplying an approved precomputed embedding, the schema takes
+`{text, vector, model_fingerprint}` (32 lowercase hex characters). Use the
+dimension from `capabilities` and L2 norm in 0.999–1.001. Optional fields are
+`session` (nonnegative integer), `kind` (`episodic` or `semantic`),
+`salience_hint` (0–1), and `deduplicate` (boolean). Exact spaces refuse this
+operation. Stop on that refusal and use ordinary memory ingestion for text.
+(Source: brain-mcp/src/server/tools/memory.ts:727–785.)
+
+## `plan`
+
+Use `{start, goal}` to search namespace facts for a route. Optional fields are
+`max_steps` (1–10), `max_branches` and `max_wall_time_ms` (positive integers),
+`strategy` (`auto`, `astar`, `mcts`, `attractor`), and `include_trace`
+(boolean). When the question is space-scoped or the search fails, use
+space recall and label any unverified steps. (Source: brain-mcp/src/server/tools/cognitive.ts:14–61.)
+
+## `reason`
+
+Use `{observation}` to infer consequences over namespace facts. Optional fields
+are `depth`, `max_inferences`, `budget_wall_time_ms` (positive integers),
+`confidence_threshold` (0–1), and `include_trace` (boolean). Check inferred
+claims against evidence. Use space recall for space-scoped questions. If the
+call fails, report that no inference was confirmed.
+(Source: brain-mcp/src/server/tools/cognitive.ts:62–108.)
+
+See the [tool index](tool-index.md) for other skills. If the Brain tools are
+missing or unavailable, tell the user when it affects the task and use
+`brain doctor` to diagnose the install. Report only confirmed memory actions.

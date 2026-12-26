@@ -45,7 +45,7 @@ import {
   type Session,
 } from "../connect/index.js";
 import { machineIdFor } from "../connect/machine-id.js";
-import { fetchFromCli } from "../connect/session.js";
+import { deploymentUrl, fetchFromCli, parseDeployment } from "../connect/session.js";
 import {
   type Mark,
   callout,
@@ -84,19 +84,14 @@ export type ConnectOptions = {
   noBrowser: boolean;
   /** Skip the handoff and use this key. For CI and headless machines. */
   apiKey: string | undefined;
-  /** Namespace for a supplied-key install, where no browser picked one. */
+  /** Expected namespace for a supplied-key install. */
   namespace: string | undefined;
   machine: string;
 };
 
-type Routing =
-  | { kind: "fixed"; space: string }
-  | { kind: "project-folder" }
-  /** A dry run of the browser handoff: the space is chosen when someone approves. */
-  | { kind: "on-approval" }
-  | { kind: "unresolved"; reason: "namespace-override" | "identity-no-space" };
+type ConnectGrant = Omit<Grant, "id">;
+type Preview = Omit<ConnectGrant, "space"> & { space?: never };
 
-type ConnectGrant = Omit<Grant, "id" | "space"> & { routing: Routing };
 type BrowserHandoff = {
   grant: ConnectGrant;
   reportApps: (apps: Parameters<ConnectClient["reportApps"]>[1]) => Promise<void>;
@@ -141,10 +136,20 @@ export async function connect(options: ConnectOptions): Promise<number> {
     return 1;
   }
 
-  let grant: ConnectGrant;
+  let grant: ConnectGrant | Preview;
+  let spec: ServerSpec;
   let reportApps: BrowserHandoff["reportApps"] | undefined;
   try {
-    if (options.apiKey) {
+    deploymentUrl(options.backendUrl, "backend");
+    if (options.mcpUrl !== undefined) deploymentUrl(options.mcpUrl, "mcp-url");
+    if (options.namespace !== undefined && options.apiKey === undefined) {
+      problem(
+        "--namespace requires a supplied key.",
+        "Choose the workspace in the browser.",
+      );
+      return 1;
+    }
+    if (options.apiKey !== undefined) {
       const direct = await directGrant(options);
       if (typeof direct === "number") return direct;
       grant = direct;
@@ -158,6 +163,7 @@ export async function connect(options: ConnectOptions): Promise<number> {
       grant = browser.grant;
       reportApps = browser.reportApps;
     }
+    spec = specFor(grant, options);
   } catch (err) {
     return fail(err);
   }
@@ -165,22 +171,16 @@ export async function connect(options: ConnectOptions): Promise<number> {
   // What arrived. The key is masked rather than hidden entirely: seeing a
   // prefix is how someone matches this against a row in the dashboard's key
   // list later, and it is the proof that a real credential came back.
-  if (grant.routing.kind === "on-approval") {
+  if (grant.space === undefined) {
     section("would be granted");
     field("namespace", dim("chosen when you approve"));
     field("key", dim("created when you approve"));
   } else {
     section("granted");
-    field(
-      "namespace",
-      grant.routing.kind === "fixed"
-        ? `${grant.namespace} / ${grant.routing.space}`
-        : grant.namespace,
-    );
+    field("namespace", `${grant.namespace} / ${grant.space}`);
     field("key", mask(grant.apiKey));
   }
 
-  const spec = specFor(grant, options);
   field(
     "server",
     spec.transport === "http"
@@ -212,26 +212,6 @@ export async function connect(options: ConnectOptions): Promise<number> {
   }
   for (const outcome of outcomes) {
     item(markOf(outcome.status), outcome.client.label, outcome.detail);
-    if (
-      outcome.status === "configured" &&
-      grant.routing.kind === "project-folder" &&
-      outcome.client.id !== "claude-code"
-    ) {
-      item(
-        "warn",
-        outcome.client.label,
-        "project-folder routing is unavailable in this app; no fixed space was configured",
-      );
-    }
-  }
-  if (grant.routing.kind === "unresolved") {
-    item(
-      "warn",
-      "space",
-      grant.routing.reason === "namespace-override"
-        ? "space resolution was skipped because --namespace was supplied"
-        : "the identity response supplied no usable space selector",
-    );
   }
 
   // Skills last, into the directories the clients found here actually read.
@@ -315,6 +295,7 @@ export async function connect(options: ConnectOptions): Promise<number> {
       dim('  "remember that I prefer pnpm over npm"'),
       dim('  "what do you remember about my tooling?"'),
       "",
+      "To switch workspaces, run brain connect again and approve the new workspace.",
       `${dim("Not working?")} brain doctor ${dim("calls the server and tells you why.")}`,
     );
     nextSteps("next", steps);
@@ -353,7 +334,7 @@ function markOf(status: Outcome["status"]): Mark {
  * deployment would hand out. The grant carries no key; a dry run writes nothing
  * that could use one.
  */
-async function preview(options: ConnectOptions): Promise<ConnectGrant> {
+async function preview(options: ConnectOptions): Promise<Preview> {
   section("approve");
   say(`    ${dim("Skipped in a dry run: no approval request was opened.")}`);
   say(`    ${dim("Without --dry-run, your browser asks you to approve this machine.")}`);
@@ -361,10 +342,7 @@ async function preview(options: ConnectOptions): Promise<ConnectGrant> {
   return {
     apiKey: "",
     namespace: "",
-    backendUrl:
-      (announced.kind === "ok" ? announced.backendUrl : undefined) ?? options.backendUrl,
-    mcpUrl: announced.kind === "ok" ? announced.mcpUrl : undefined,
-    routing: { kind: "on-approval" },
+    ...announced,
   };
 }
 
@@ -395,9 +373,8 @@ async function handoff(
   // browser step is the irreversible one, and nobody should arrive at it
   // having to guess what they are agreeing to.
   section("approve");
-  say("    Your browser will ask you to confirm the code below. Approving creates");
-  say("    an API key in your account and sends it to this machine — nothing is");
-  say("    created until you do.");
+  say("    Choose your workspace in the browser and confirm the code below.");
+  say("    Approval sends this machine a key for that workspace.");
 
   // The code gets a box of its own. It is the only defence against a link
   // somebody else sent, and a code set in a paragraph is a code that gets
@@ -466,15 +443,8 @@ async function handoff(
   }
 
   try {
-    const { space, apiKey, namespace, backendUrl, mcpUrl } = await client.claim(session);
     return {
-      grant: {
-        apiKey,
-        namespace,
-        backendUrl,
-        mcpUrl,
-        routing: space === null ? { kind: "project-folder" } : { kind: "fixed", space },
-      },
+      grant: await client.claim(session),
       reportApps: (apps) => client.reportApps(session, apps),
     };
   } catch (err) {
@@ -491,8 +461,11 @@ async function handoff(
  * genuinely need it — a self-hosted deployment, and `--self-host` — and is
  * never chosen by default.
  */
-export function specFor(grant: ConnectGrant, options: ConnectOptions): ServerSpec {
-  const space = grant.routing.kind === "fixed" ? grant.routing.space : undefined;
+export function specFor(
+  grant: ConnectGrant | Preview,
+  options: ConnectOptions,
+): ServerSpec {
+  const { space } = grant;
   const url = options.mcpUrl ?? grant.mcpUrl;
   if (!options.selfHost && url) {
     return {
@@ -517,67 +490,17 @@ export function specFor(grant: ConnectGrant, options: ConnectOptions): ServerSpe
   };
 }
 
-/**
- * A grant assembled from a supplied key (`--key-stdin` or `BRAIN_MCP_API_KEY`), for CI and headless machines.
- *
- * ## It asks the backend who the key is, rather than requiring `--namespace`
- *
- * `--namespace` used to be mandatory here, and it bought nothing: the value
- * was printed in the `granted` block and never used again. Nothing checked it
- * against the key, so a typo printed a namespace this machine was not
- * actually writing to — and the flag could not be filled in honestly by the
- * one caller that matters. The dashboard knows a key's namespace **id**, a
- * uuid; the CLI wants its slug. So the command the Keys page could print was
- * either wrong or incomplete.
- *
- * A key already knows. `whoami` returns the namespace and space it resolves
- * to, which is the truth rather than a restatement of what somebody typed.
- *
- * **And it fails here instead of later.** The old path configured all six
- * clients with an unvalidated key: a revoked one wrote the plugin, the OS
- * keychain and four config files, reported success in every row, and was
- * discovered only by `doctor` — or by an agent, mid-task. One request before
- * the first write turns that into a refusal with a remedy.
- *
- * `--namespace` survives as an override for an install that cannot reach the
- * backend at all, where a label is better than a stall.
- */
+/** Resolve the workspace for a headless install from the supplied credential. */
 async function directGrant(options: ConnectOptions): Promise<ConnectGrant | number> {
-  const apiKey = options.apiKey ?? "";
-  /* ASK THE DEPLOYMENT; DO NOT ASSUME IT.
-     This used to fill the gap with a compiled-in endpoint belonging to ONE
-     deployment, while `--backend` chooses another: pointed at a local or
-     self-hosted Brain it wrote every client a config dialling arc-labs
-     staging, carrying a key that deployment never issued, and reported
-     `configured ✓`. That is the exact failure `Grant.mcpUrl` forbids by
-     having no default of its own.
-
-     It runs before the `--namespace` short-circuit below, so an install that
-     skips the key check still configures the right endpoint. */
-  const announced = await deployment(options.backendUrl);
-  const base = {
-    apiKey,
-    /* The deployment's own public name wins over the address we happened to
-       dial — behind a load balancer the two differ, and a client must be given
-       the one that resolves from anywhere. This is what the handoff already
-       does with `backend_url`; the two ways in must not disagree about it. */
-    backendUrl:
-      (announced.kind === "ok" ? announced.backendUrl : undefined) ?? options.backendUrl,
-    /* Whatever the deployment named, or nothing. `specFor` turns nothing into
-       the local server pointed at `backendUrl`; `--mcp-url` overrides both. */
-    mcpUrl: announced.kind === "ok" ? announced.mcpUrl : undefined,
-  };
-
-  // An explicit namespace is taken at its word and the call is skipped: that
-  // is what makes this usable on a machine with no route to the backend.
-  if (options.namespace) {
-    return {
-      ...base,
-      namespace: options.namespace,
-      routing: { kind: "unresolved", reason: "namespace-override" },
-    };
+  const apiKey = options.apiKey;
+  if (!apiKey || !/^[!-~]+$/.test(apiKey)) {
+    problem(
+      "Invalid supplied key.",
+      "Provide the key through --key-stdin or BRAIN_MCP_API_KEY.",
+    );
+    return 1;
   }
-
+  const announced = await deployment(options.backendUrl);
   const spinner = waiting("checking the key…");
   const identity = await whoami(options.backendUrl, apiKey);
   spinner.stop();
@@ -592,62 +515,67 @@ async function directGrant(options: ConnectOptions): Promise<ConnectGrant | numb
   if (identity.kind === "unreachable") {
     problem(
       `Could not reach ${options.backendUrl} to check the key.`,
-      `${identity.detail}. Pass --namespace to set this machine up anyway, without the check.`,
+      `${identity.detail}. Check the backend and try again.`,
+    );
+    return 1;
+  }
+  if (options.namespace !== undefined && options.namespace !== identity.namespace) {
+    problem(
+      "The supplied key belongs to a different namespace.",
+      "Use a key for the intended workspace.",
+    );
+    return 1;
+  }
+  if (!identity.space) {
+    problem(
+      "The supplied key resolved to no space.",
+      "Use a space-scoped key or approve a workspace in the browser.",
     );
     return 1;
   }
   return {
-    ...base,
+    apiKey,
     namespace: identity.namespace,
-    routing:
-      identity.space === undefined
-        ? { kind: "unresolved", reason: "identity-no-space" }
-        : { kind: "fixed", space: identity.space },
+    space: identity.space,
+    ...announced,
   };
 }
 
-/** What a deployment said about itself, if it said anything. */
-type Deployment =
-  | { kind: "ok"; backendUrl: string | undefined; mcpUrl: string | undefined }
-  | { kind: "silent" };
-
-/**
- * Ask the deployment where to point clients.
- *
- * The handoff hands these out at the end of a browser approval; this is the
- * same two values, readable by a machine that already has a key and will never
- * open a session — CI, a container, any supplied-key install.
- *
- * SILENCE IS AN ANSWER, and the safe one. A deployment too old to serve the
- * route, one with the handoff disabled, or one that cannot be reached at all
- * tells us nothing about a hosted MCP server, and "nothing" must not become a
- * guess: it becomes the local stdio server pointed at that same backend, which
- * works everywhere and lies nowhere. The timeout is short for the same reason
- * — this is a bootstrap nicety, and an unreachable backend should cost an
- * install a moment, not a stall.
- */
-async function deployment(backendUrl: string): Promise<Deployment> {
-  const controller = new AbortController();
-  const deadline = setTimeout(() => controller.abort(), 5_000);
+/** Read the advertised deployment. A backend without connect serves local stdio. */
+async function deployment(backendUrl: string) {
+  let response: Response;
   try {
-    const response = await fetchFromCli(
+    response = await fetchFromCli(
       globalThis.fetch,
       `${backendUrl}/v1/connect/config`,
-      { headers: { accept: "application/json" }, signal: controller.signal },
+      {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(5_000),
+        redirect: "error",
+      },
       5_000,
     );
-    if (!response.ok) return { kind: "silent" };
-    const body: unknown = await response.json();
-    return {
-      kind: "ok",
-      backendUrl: readString(body, "backend_url"),
-      mcpUrl: readString(body, "mcp_url"),
-    };
   } catch {
-    return { kind: "silent" };
-  } finally {
-    clearTimeout(deadline);
+    throw new ConnectError("transport", "Could not read Brain deployment configuration.");
   }
+  if (response.status === 404 || response.status === 501) {
+    await response.body?.cancel();
+    return { backendUrl, mcpUrl: undefined };
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new ConnectError(
+      "server",
+      `Brain deployment configuration returned HTTP ${response.status}.`,
+    );
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new ConnectError("malformed", "Invalid deployment configuration.");
+  }
+  return parseDeployment(body);
 }
 
 /** What `whoami` had to say about a key. */
@@ -671,8 +599,12 @@ async function whoami(backendUrl: string, apiKey: string): Promise<Identity> {
       globalThis.fetch,
       `${backendUrl}/v1/whoami`,
       {
-        headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          accept: "application/json",
+        },
         signal: controller.signal,
+        redirect: "error",
       },
       15_000,
     );
@@ -687,21 +619,21 @@ async function whoami(backendUrl: string, apiKey: string): Promise<Identity> {
     }
     const body: unknown = await response.json();
     const namespace = readString(body, "namespace");
-    if (namespace === undefined) {
+    if (!namespace || namespace.trim() !== namespace) {
       return { kind: "unreachable", detail: "it answered without a namespace" };
     }
     // `space` is the space's slug, or its id when it has no slug: either one
     // addresses it in `X-Brain-Space`.
     const space = readString(body, "space");
     const trimmed = space?.trim();
-    return { kind: "ok", namespace, space: trimmed ? trimmed : undefined };
-  } catch (err) {
+    return { kind: "ok", namespace, space: trimmed };
+  } catch {
     if (controller.signal.aborted) {
       return { kind: "unreachable", detail: "it did not answer within 15s" };
     }
     return {
       kind: "unreachable",
-      detail: err instanceof Error ? err.message : String(err),
+      detail: "the identity request failed",
     };
   } finally {
     clearTimeout(deadline);
@@ -712,7 +644,7 @@ async function whoami(backendUrl: string, apiKey: string): Promise<Identity> {
 function readString(body: unknown, field: string): string | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const value = (body as Record<string, unknown>)[field];
-  return typeof value === "string" && value !== "" ? value : undefined;
+  return typeof value === "string" && /^[ -~]+$/.test(value) ? value : undefined;
 }
 
 /** Print a failure and return the exit code. */

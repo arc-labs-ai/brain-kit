@@ -1,80 +1,157 @@
 # Brain entities
 
-Memories are prose that Brain extracts facts from. **Entities are the objects
-those facts are about** — a person, a service, a repository, a customer — with
-a canonical name, a type, attributes and typed relations to other entities.
+Recall context before graph work. Prefer user-stated facts and verify recalled
+claims about code from source. After work, retain durable facts through Brain
+memory. Prose ingestion can derive graph records. Use explicit writes for
+requested structured data, and verify referenced objects in the connected
+space. Copy returned entity, relation and statement IDs verbatim. Memory
+evidence uses decimal-string memory IDs.
 
-On a space the graph is written by extraction from `remember` and by
-`create_entity` / `create_relation`. Extraction builds entities only from
-writes that carry a `subject` (see `brain-memory`); without one, every tool
-here comes back empty. Do not build a graph by hand for loose prose:
-`remember` already extracts what it can.
+Each call lists required arguments first. A field described as optional can
+be omitted. Use the same filters with a returned cursor and continue until
+the cursor is absent. Timestamp arguments can use ISO 8601 with an explicit
+offset. Use `detail: "full"` on reads that expose it when more fields are
+needed. If the connection is wrong, resolve it before writing. On mutation
+failure inspect current state before deciding whether to retry, and report
+only confirmed changes.
+(Sources: brain-mcp/src/server/schema.ts:47–124 and
+brain-mcp/src/server/brief.ts:19–25.)
 
-## Find before you create
+## `list_entity_types`
 
-On a space an entity cannot be renamed, merged or given a new alias after it is
-created, so a duplicate is permanent. Avoid creating one:
+Find the numeric type ID before a typed search or explicit creation. Call
+with `{}` or optional `limit` (1–200) and lowercase hex `cursor` from
+`meta.next_cursor`. If the expected type is absent after paging, consult
+Brain schema before creating an entity. On cursor refusal restart the list.
+(Source: brain-mcp/src/server/tools/entities.ts:54–74.)
 
-1. `resolve_entity` — without `allow_create` (refused on a space). It matches
-   exactly, ignoring case and surrounding whitespace, against the canonical
-   name or a recorded alias; it is not fuzzy. Try the name and the short forms
-   people use.
-   - `resolved` — use it. A canonical match beats an alias match within a type.
-   - `ambiguous` — the name matches more than one entity; disambiguate
-     `candidate_ids` with `type_hint`, or ask. Never treat it as absent.
-   - `not_found` — no exact match. It does not prove absence.
-2. `list_entities` for the type — check for the same thing under another name.
-   `mention_count_min` keeps entities cited by at least that many distinct
-   memories.
-3. Only then `create_entity`, with **every known short form in `aliases`** —
-   aliases can be given only at creation. A name that already exists for that
-   type returns the existing entity's id rather than a second entity.
+## `resolve_entity`
 
-`get_entity` reads one entity by id, with its canonical name, type and
-attributes. `list_entities` requires a type; there is no list across all types.
+Match an exact canonical name or alias case-insensitively with
+`{candidate_name}`. Try observed aliases and optionally supply `type_hint`
+(positive numeric type ID) and `resolution_context` (disambiguating text).
+Use `resolved` results. For `ambiguous`, inspect `candidate_ids`, refine the
+type or context, or ask the user. A `not_found` result is an exact-match miss.
+Check variants and browse the type before creating. If the name was just
+ingested, check derivation status through Brain workspace. Omit optional
+`allow_create` on a created space. If it is refused, retry as a read.
+(Source: brain-mcp/src/server/tools/entities.ts:127–175.)
 
-A freshly `remember`ed name can resolve `not_found` until extraction lands;
-wait on `subscribe_events` (see `brain-workspace`).
+## `list_entities`
 
-## Reading the graph
+Browse one type with `{entity_type_id}`. Optional fields are `limit` (1–1000),
+`cursor`, `prefix` (canonical name), `mention_count_min` (nonnegative integer),
+`include_tombstoned`, `include_merged`, and `detail` (`brief` or `full`).
+For an uncertain match, compare names and aliases across pages. If a cursor is
+refused, restart with the intended filters.
+(Source: brain-mcp/src/server/tools/entities.ts:75–126.)
 
-| | |
-|---|---|
-| `entity_relations` | the relations on one entity, without walking further |
-| `traverse_entity` | walk outward along relations — "what does this depend on" |
-| `graph` | a page of the whole graph, entities and relations |
+## `get_entity`
 
-`traverse_entity` answers reachability questions. Prefer it over pulling
-entities back one at a time and joining them yourself. When the answer matters,
-narrow by `relation_types` for the edge kind you care about and compare: a
-narrower filter can surface paths the broad walk omitted.
+Read names, type and attributes with `{entity_id}` and optional `detail`
+(`brief` or `full`). Use it to check a candidate before relying on its
+identity. If the ID is missing, re-resolve the name and verify the space.
+(Source: brain-mcp/src/server/tools/entities.ts:176–198.)
 
-## Refused on a space
+## `create_entity`
 
-`update_entity`, `rename_entity`, `merge_entities`, `unmerge_entity` and
-`delete_entity` are refused with `<OP> is not supported on an exact space`.
-Do not retry; tell the user the edit is not available on their space.
-`create_entity` and `create_relation` are refused when the request carries no
-subject (`… require a non-nil subject`); report that the same way.
+Create a typed object after resolving names and checking existing members
+of the type. Call with `{entity_type_id, canonical_name, subject}` and optional
+`aliases` (nonempty strings for known alternatives). Use the stable end-user
+subject or the configured subject. Stop if a candidate is still ambiguous.
+Include known aliases at creation because exact-space entity edits are
+refused. Check the returned ID. If the subject is missing, establish the
+correct one before retrying. If the outcome is unknown, resolve and check the
+record before retrying.
+(Sources: brain-mcp/src/server/tools/entities.ts:22–53,284–343 and
+brain-mcp/src/server/schema.ts:138–154.)
 
-- **Wrong fact about an entity:** correct the fact, not the entity — the
-  remember-then-forget steps in `brain-memory`.
-- **Duplicates** ("Priya" and "Priya Nair"): they cannot be merged yet. Say
-  so, answer from both, and resolve by the name the user used.
-- **Wrong name or missing alias:** cannot be changed yet.
-- **An entity that should not exist:** `forget` the memories it was drawn
-  from.
+## `entity_relations`
 
-Where these edits are accepted (not on a space): `update_entity` replaces
-name, aliases and attributes **wholesale**; `rename_entity` keeps the old name
-as an alias; `merge_entities` is reversible with `unmerge_entity`; and
-`delete_entity` destroys aliases for good. Merge only on clear evidence — a
-merged graph reads as settled fact to everything downstream.
+Read one hop with `{entity_id}`. Optional fields are `limit` (1–1000),
+`cursor`, `direction` (`from` by default, or `to`), `relation_type`
+(`namespace:name`), `as_of_unix_nanos`, `include_superseded`,
+`include_tombstoned`, and `detail` (`brief` or `full`). Read both
+directions if the endpoint role is unknown. If no edges appear, check
+direction, filters and later pages before concluding.
+(Source: brain-mcp/src/server/tools/entities.ts:242–280.)
 
-## Relations
+## `traverse_entity`
 
-Typed edges between entities live in `brain-knowledge` —
-`create_relation`, `get_relation`, and the edits refused on a space.
-Edges between **memories** (`caused`, `followed_by`) are `link` and `unlink`
-here: a memory edge records sequence or cause between two things that
-happened, not a fact about two objects.
+Find paths from `{entity_id}`. Optional fields are `direction` (`outgoing`,
+`incoming`, `both`), `relation_types` (array of `namespace:name`),
+`max_depth` (1–5), `max_nodes` (1–1000), `as_of_unix_nanos`,
+`include_qualified` (any polarity or modality), and `include_superseded`.
+When evidence is incomplete, narrow the relation types or inspect individual
+edges. Use the one-hop read to compare alternate edges to the same target.
+(Source: brain-mcp/src/server/tools/entities.ts:199–241.)
+
+## `graph`
+
+Browse graph pages with `{}` or optional `limit` (scan budget 1–500),
+`cursor`, `include_statements`, `include_memories`, `include_memory_edges`
+(requires `include_memories: true`), `include_tombstoned`, and
+`as_of_unix_nanos`. A page may contain fewer rows than the scan budget.
+Follow `next_cursor` before drawing conclusions from a short page.
+(Source: brain-mcp/src/server/tools/graph.ts:87–130.)
+
+## `link`
+
+Connect two confirmed memory IDs in source-to-target order with
+`{source, target, kind}` and optional `weight` (default 1). Use a bare kind
+from `caused`, `followed_by`, `derived_from`, `similar_to`, `contradicts`,
+`supports`, `references`, or `part_of`. Weight is 0–1 except for
+`contradicts`, which accepts −1–1. On refusal verify IDs, endpoint order and
+kind before retrying. If the outcome is unknown, inspect the memories before
+claiming an edge was added.
+(Source: brain-mcp/src/server/tools/graph.ts:16–62.)
+
+## `unlink`
+
+Remove a confirmed memory edge with `{source, target, kind}`, keeping the
+original endpoint order and bare kind. If refused, verify the edge in the
+connected space and report removal as unconfirmed.
+(Source: brain-mcp/src/server/tools/graph.ts:63–86.)
+
+## `update_entity`
+
+For a full replacement where supported, send `{entity_id, canonical_name}`
+with optional `aliases` (complete list) and `attributes` (lowercase hex).
+Omission clears those fields. Exact spaces refuse this operation. Stop and
+report the refused edit. (Source: brain-mcp/src/server/tools/entities.ts:284–318.)
+
+## `rename_entity`
+
+Where supported, change a canonical name and retain the old name as an alias
+with `{entity_id, new_canonical_name}`. Exact spaces refuse this operation.
+Report the current name and stop. (Source: brain-mcp/src/server/tools/entities.ts:319–343.)
+
+## `merge_entities`
+
+When clear evidence identifies duplicates and merging is supported, call
+`{survivor_entity_id, merged_entity_id}` with optional `confidence` (0–1)
+and `reason` (audit text). Exact spaces refuse merging. Report the duplicate,
+keep both IDs, and disambiguate subsequent reads.
+(Source: brain-mcp/src/server/tools/entities.ts:344–375.)
+
+## `unmerge_entity`
+
+Where supported, undo a merge with `{entity_id}` using the absorbed entity's
+ID. Exact spaces refuse this operation. Stop and report that the merge was
+not undone. (Source: brain-mcp/src/server/tools/entities.ts:376–399.)
+
+## `delete_entity`
+
+Where supported and authorized, tombstone an entity with `{entity_id}` and
+optional `reason` (audit text). Exact spaces refuse tombstoning. Report the
+refusal. If the issue is a wrong source fact, follow Brain memory's correction
+workflow and verify its result independently of the entity.
+(Source: brain-mcp/src/server/tools/entities.ts:400–424.)
+
+## Claims about entities
+
+Use Brain knowledge to inspect, assert or correct statements and typed
+relations between entities. Use its evidence rules for direct assertions.
+Use Brain memory to correct the underlying prose when the source itself is
+wrong. An entity lifecycle edit is a separate operation from correcting a
+claim about that entity.

@@ -1,109 +1,124 @@
 # Brain schema
 
-A workspace declares the **types** it uses: entity types, predicates and
-relation types. `create_entity` and `create_relation` are checked against it,
-so an unknown type is a rejection rather than a new type invented on the spot.
+Use this guide to inspect or change declarations for entity types, predicates
+and relation types, or to diagnose an unknown-type refusal. For numeric
+`entity_type_id` values use the entity types listing in `brain-entities`.
 
-## Read before you write
+Tool inputs are defined in `brain-mcp/src/server/tools/schema.ts:32` and
+result fields in `brain-mcp/src/backend/contract-types.ts:2478`.
 
-`list_entity_types` returns the entity types and their ids. **Read it before
-creating a typed entity** — `create_entity` needs `entity_type_id`, and
-`get_schema` returns only the DSL document and its version. It also reports
-the six built-in `brain:` types in a fresh workspace: Person, Organization,
-Project, Event, Place and Concept.
+## Scope and retry
 
-`get_schema` returns what this workspace has declared. Read it before
-creating a typed relation — it is the difference between a call that works
-and one rejected for a type that was never declared.
+Confirm the connected namespace and space with `whoami`. In a created space
+send `scope: "space"` explicitly for validation, upload, replacement and
+drop. The MCP write tools advertise a namespace default, which the engine
+refuses for callers in a space. On a scope refusal, confirm the intended
+target before correcting the argument. Stop if the credential lacks access.
+See `brain-edge/src/dto/schema.rs:267` and
+`brain-db/crates/brain-server/src/shard/space_operations/schema.rs:49`.
 
-`list_extractors` shows what will read a new write: which extractors are
-registered, and therefore what Brain will draw out of prose automatically.
-Worth checking when `remember` stores something but `recall` cannot find the
-fact you expected — often the extractor for that shape is not enabled.
+On a schema response, inspect `validation_errors` by severity, code and
+source location. Treat errors or a tool refusal as failed changes. Correct
+input or resolve a conflict against the current schema before retrying.
+After a write times out or its result is uncertain, read the active schema
+and history in the same connection. If the intended change is present,
+verify it and stop. If another change intervened, recalculate the proposal
+and renew any destructive consent. If the outcome is still unclear, stop.
 
-## Adding types
+## `get_schema`
 
-```
-validate_schema   →   upload_schema
-```
+Read the active schema with `{}` before declaring or using a typed
+predicate or relation. Optional `namespace` defaults to your own and
+optional `version` (positive integer) selects a past revision. Read
+`schema_document` and `schema_version` together. A 404 on the active
+schema can mean no schema has been declared. For a missing historical
+version, consult the version history and check the connection before
+assuming there is no schema.
 
-`validate_schema` checks a document without storing it. Run it first; the
-errors it returns are the cheapest form of this feedback.
+## `validate_schema`
 
-`upload_schema` **merges** declarations in. It is additive by design: it
-cannot remove a type, and it cannot change what an existing one means. That
-is deliberate — data already written against a type would be orphaned by a
-redefinition.
+Check an additive document using `{schema_document, scope}`. The document
+is a nonempty DSL string. Inspect `would_be_version` and
+`validation_errors`, fix the reported locations and rerun validation before
+uploading. On a created space the engine evaluates an additive merge without
+committing it. A clean result gives no preview of replacement or drop
+effects. See
+`brain-db/crates/brain-server/src/shard/space_operations/schema.rs:366`.
 
-The document is Brain's schema DSL, not JSON. A minimal document is:
+## `upload_schema`
+
+Add declarations by passing `{schema_document, scope, dry_run: true}`
+first. Check validation errors, then omit `dry_run` or set it to false to
+commit the same document. Read back the active document and confirm its
+`schema_version` before using the declarations. Upload merges declarations.
+Omitting one leaves it in place and redefining an existing declaration can
+conflict. On conflict, reread the active document and revise the additive
+proposal. A replacement requires its own review and consent.
+
+The DSL uses the workspace namespace and declared type names.
 
 ```text
-namespace <this workspace's namespace>
+namespace acme
 define entity_type Person { attributes {} }
 define entity_type Org { attributes {} }
 define predicate works_at { kind: Fact subject: Entity<Person> object: Entity<Org> }
+define predicate born { kind: Event subject: Entity<Person> object: Value<timestamp> }
 define relation_type reports_into { from: Person to: Org cardinality: many-to-one }
 ```
 
-For a predicate, `object:` accepts `Value<text|number|bool|date|timestamp>`,
-`Entity<Name>`, `Memory`, `Statement` or `Any`. **Plain `Text` is not a
-form**. For a relation type, `from:` and `to:` take bare type names such as
-`Person`, not `Entity<Person>`; the wrapped form belongs on the predicate
-line.
+Predicate kinds are `Fact`, `Preference`, `Event`, `Attribute`,
+`Relation`, `Directive`, and `Any`. Predicate object forms include
+`Value<text>`, `Value<number>`, `Value<bool>`, `Value<date>`,
+`Value<timestamp>`, `Entity<Name>`, `Memory`, `Statement`, and `Any`.
+Relation endpoints take bare type names. Relation declarations also accept
+`symmetric:`, `properties { }`, and `description:`.
 
-Before the first schema upload, undeclared `<this workspace's namespace>:name`
-predicates and relation types are accepted. After the first upload, new writes
-must use declarations in that schema namespace. Existing rows survive and
-remain readable; only later writes are refused. The first upload therefore
-changes the rules for everything written after it.
+## `list_schema_versions`
 
-Both `upload_schema` and `replace_schema` accept `scope`. **Leave it at the
-default, `namespace`.** Extraction on a space reads only the namespace schema,
-so a `scope: space` overlay changes nothing there, and afterwards
-`get_schema` and `list_schema_versions` show only the overlay path.
+Use history to find a past revision or reconcile an uncertain write. Call
+with optional `limit` (integer 1–200) and `cursor` (string). Inspect
+`items` for version metadata and use the returned `next_cursor` only if
+present. Stop at a missing cursor. For an invalid cursor, restart from the
+first page in the same scope. Fetch the document itself by version. See
+`brain-edge/src/dto/schema.rs:583` for the page shape.
 
-## Removing a type
+## `list_extractors`
 
-`drop_schema_type` removes **one predicate or relation type**, and only those
-two kinds. Entity types cannot be dropped.
+Inspect the registered extractors when a write's derived claims differ
+from what you expected. Call with optional `limit` (integer 1–200) and
+lowercase hex `cursor` from `meta.next_cursor`. Read `data` and continue
+while a cursor is present, including across an empty page. Restart with
+`{}` if the cursor is invalid. Use the result to identify registered
+extractors. This read offers no extractor configuration. See
+`brain-mcp/src/server/schema.ts:103` and
+`brain-mcp/src/backend/index.ts:1368`.
 
-Before dropping, consider what is already written against it. The declaration
-goes; the rows that used it do not come back.
+## `drop_schema_type`
 
-`drop_schema_type` accepts the **bare name**, such as `works_at`, or the
-**own-namespace-qualified name**, such as `acme:works_at` when your namespace
-is `acme`. Both resolve to the same local declaration and hash to the same
-idempotent request. A foreign namespace prefix or more than one `:` is
-refused with an invalid-request error. Check `dropped`: `false` means the
-name was not declared, or the drop failed validation; inspect
-`validation_errors` for the latter.
+Remove one declared predicate or relation type using
+`{kind, name, scope, force: false}`. Set `kind` to `predicate` or
+`relation_type`. Use the bare name or one prefix matching your namespace.
+Entity types are outside this tool's supported kinds. Confirm intent
+before calling. The exact-space implementation can commit a drop with
+`force: false` and reports `live_rows: 0`; assess dependent data before
+calling. See
+`brain-db/crates/brain-server/src/shard/space_operations/schema.rs:179` and
+`brain-db/crates/brain-server/src/shard/space_operations/schema.rs:249`.
+Check `dropped`, `live_rows` and `validation_errors`. If `dropped` is false,
+check whether the declaration is already absent or the server refused the
+change. Use `force: true` only with explicit consent to its impact on
+dependent rows. On a foreign name or unsupported kind, stop or correct the
+target. Read back the active schema after a drop.
 
-`replace_schema` replaces the whole document and drops every declared row in
-scope that the new document leaves out. It requires
-`force_drop_existing: true`. Run it with
-`force_drop_existing: false` first: the refusal shows what the true setting
-would destroy. Leave its `scope` at `namespace` too.
+## `replace_schema`
 
-## History
-
-`list_schema_versions` lists schema history in reverse order — distinct from
-`get_schema`, which is only the current state. Call it without `limit` to see
-the real count. `total` is the number of rows returned, not the number of
-versions that exist. It does not page: `next_cursor` is null, and a fabricated
-cursor is ignored and returns the first page. Do not build a paging loop on
-it. Reach for it to answer when a type appeared, or what the shape was when a
-batch of data was written.
-
-## Modelling advice
-
-Declare a type when the domain has objects you will **query across**: people,
-services, repositories, customers. Do not declare one for a value that only
-ever appears as an attribute of something else.
-
-To grow the schema from use: `list_entity_types` marks the types extraction
-coined with `declared: false`. One that keeps recurring (`list_entities` for it
-with `mention_count_min`) is a candidate to declare with `upload_schema`.
-
-A workspace with no schema still works — `remember` and `recall` need none.
-Schema is what turns prose into a graph you can traverse, so the time to add
-it is when traversal becomes the question you are asking.
+Use this only when the user intends to replace the full declaration set.
+Read the current document, compare it with the complete proposed document,
+and review omitted or changed declarations and impact on dependent data
+before obtaining explicit consent. Send
+`{schema_document, scope, force_drop_existing: true}`. Check
+`validation_errors`, `schema_version` and `dropped_count`, then read back
+the active document. A false flag is refused before the engine can evaluate
+the proposal. Compare documents before calling. See
+`brain-edge/src/dto/schema.rs:322` and
+`brain-edge/src/app/handlers/schema.rs:151`.
