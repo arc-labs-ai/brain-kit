@@ -12,9 +12,11 @@ covers the topic or conventions satisfies only that recall. For each missing par
 `{"query": "<topic or project conventions>", "max_results": 5}`.
 Reuse relevant context until the task changes direction.
 
-After work, without being asked, use `remember` with `{"content": "<standalone sentence>"}`
-for one or two durable facts a future session needs and recall missed. Exclude secrets, code, your own changes,
-task status and run results.
+Use `remember` without being asked: `{"content": "<standalone sentence>"}`.
+Save durable facts recall missed and future sessions need. Save user-stated
+preferences, conventions and decisions when stated. Save one or two durable
+facts from the work after it ends.
+Exclude secrets, code, your own changes, task status and run results.
 
 ## Safety and operations
 

@@ -310,9 +310,10 @@ space. A namespace key needs an explicit selector in the MCP configuration
 (`X-Brain-Space` for HTTP or `BRAIN_SPACE` for stdio). Run `whoami({})` to
 confirm the connected workspace. The skills tell the agent:
 
-- **Always pass `subject`** on `remember`, the same stable value for one
-  user. Without it a write keeps its text and no entities, statements or
-  relations are built from it.
+- **`remember` requires a subject.** Connect configures `user` as the default
+  subject for Claude Code and Codex. A call may pass its own `subject`.
+  If neither the call nor the connection supplies one, `remember` refuses
+  the write.
 - **Correct a fact in steps:** `remember` the corrected fact as a standalone
   statement, `forget` the memory stating the wrong one, and optionally
   `create_statement` citing the new memory. Supersession counts only where the
@@ -337,8 +338,9 @@ that read one. Its workflow comes from the
 [brain-memory skill](skills/brain-memory/SKILL.md#before-and-after-work),
 which also supplies the Claude Code session-start guide. Before work, use
 successful context for the part it covers and call `recall` separately for
-each missing part. After work, `remember` one or two durable facts a future
-session needs and recall missed, without waiting to be asked.
+each missing part. Without waiting to be asked, save durable facts the user
+states as soon as they are stated, and save durable facts established by the
+work after it is complete.
 
 | Client | File | |
 |---|---|---|

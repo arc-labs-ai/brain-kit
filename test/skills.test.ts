@@ -65,9 +65,17 @@ it("ships the same workflow in the plugin and CLI guidance", () => {
     'For each missing part, call `recall` with\n`{"query": "<topic or project conventions>", "max_results": 5}`',
   );
   expect(workflow).toContain(
-    'After work, without being asked, use `remember` with `{"content": "<standalone sentence>"}`',
+    'Use `remember` without being asked: `{"content": "<standalone sentence>"}`.',
   );
-  expect(workflow).toContain("durable facts a future session needs and recall missed");
+  expect(workflow).toContain(
+    "Save durable facts recall missed and future sessions need.",
+  );
+  expect(workflow).toMatch(
+    /Save user-stated\s+preferences, conventions and decisions when stated\./,
+  );
+  expect(workflow).toMatch(
+    /Save one or two durable\s+facts from the work after it ends\./,
+  );
   expect(workflow).toMatch(
     /Exclude secrets, code, your own changes,\s+task status and run results/,
   );
