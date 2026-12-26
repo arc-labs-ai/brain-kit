@@ -477,10 +477,17 @@ brain-kit/
 | Copilot CLI | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` moves it) | `~/.copilot/skills` | the matching recorded `brain` entry |
 | Warp | `~/.warp/.mcp.json` | `~/.agents/skills` | the matching recorded `brain` entry |
 
-**Every connect brings the plugin up to date.** `claude plugin install` leaves
-an installed plugin at the version it has, so connect then runs
-`claude plugin marketplace update arc-labs` (a GitHub marketplace is a clone
-that offers only what it last fetched) and `claude plugin update brain@arc-labs`.
+**How connect installs or refreshes the plugin.** Connect adds the `arc-labs`
+marketplace if absent, then runs `claude plugin marketplace update arc-labs`.
+It verifies the candidate plugin from the refreshed marketplace and records the
+current and expected plugin identities in its pending ownership record. Then
+it runs `claude plugin install brain@arc-labs --scope user --json` for a first
+install or `claude plugin update brain@arc-labs --scope user --json` for an
+existing install. Connect verifies the resulting plugin, records the workspace
+options checkpoint, and saves the options through Claude Code. It reports
+success only after verifying the configured installation and finalizing its
+ownership record.
+
 The plugin's version is the package version — release-please writes both, and
 `test/plugin-version.test.ts` fails when they differ — so each release reaches an
 existing install as an update. Restart Claude Code to load it. `doctor` compares
@@ -497,8 +504,14 @@ Connect reuses an `arc-labs` registration from the matching source. If the
 registration points at a different checkout or repository, or its source
 cannot be identified, Claude Code setup reports the conflict and preserves the
 registration. Resolve the conflict in Claude Code, then rerun connect. If the
-plugin lacks required workspace options or HTTP bindings, connect reports the
-missing configuration and its source.
+candidate lacks required workspace options or HTTP bindings, connect reports
+`Could not verify the planned Brain plugin (Claude plugin installation).`
+for a first install or
+`Could not verify the planned Brain plugin (Claude plugin refresh).`
+for a refresh.
+
+After an interrupted refresh, `brain disconnect` removes what this install
+owns or exits non-zero if it cannot verify ownership or complete removal.
 
 Claude Code uses the plugin's server. A separate user-scoped `brain` server
 can shadow it, so resolve a conflicting entry in the client before relying

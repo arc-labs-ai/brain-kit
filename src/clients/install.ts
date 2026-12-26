@@ -261,6 +261,7 @@ export function observeInstall(target: ClientTarget, intent: NativeIntent) {
   return {
     server: snapshot.fingerprint,
     marketplace,
+    refreshOwner: snapshot.refreshOwner,
     stable:
       intent.stage === NATIVE_STAGE.INSTALL || intent.stage === NATIVE_STAGE.REFRESH
         ? snapshot.stable

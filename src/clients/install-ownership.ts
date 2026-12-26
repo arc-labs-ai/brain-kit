@@ -54,6 +54,7 @@ const maxPendingBytes = 1_048_576;
 type ObserveNative = (intent: NativeIntent) => {
   server: string | null;
   stable?: string;
+  refreshOwner?: string;
   marketplace?: string | null;
 };
 
@@ -67,6 +68,21 @@ type PartialInstallation = {
   server: string | null;
   marketplace: string | null;
 };
+
+type Recovery =
+  | {
+      kind: "standard";
+      installation?: Installation;
+      partial?: PartialInstallation;
+      completed?: true;
+    }
+  | {
+      kind: "refresh-before";
+      installation: Installation;
+      server: string;
+      partial?: never;
+      completed?: never;
+    };
 
 const digest = (value: string | Buffer): string =>
   createHash("sha256").update(value).digest("hex");
@@ -292,10 +308,10 @@ export class InstallOwnership {
     location: string,
     observe: ObserveNative,
     dryRun = false,
-  ): { installation?: Installation; partial?: PartialInstallation; completed?: true } {
+  ): Recovery {
     const path = this.#pendingPath(client);
     const file = lstatSync(path, { throwIfNoEntry: false });
-    if (!file) return { installation: this.get(client) };
+    if (!file) return { kind: "standard", installation: this.get(client) };
     if (!file.isFile() || file.size > maxPendingBytes) {
       throw new Error("Invalid pending installation file");
     }
@@ -340,6 +356,29 @@ export class InstallOwnership {
       throw mismatch("The marketplace changed. Preserved the installation.");
     }
     const current = this.get(client);
+    const priorUnproved = "Could not prove prior ownership. Preserved the installation.";
+    if (
+      native.stage === NATIVE_STAGE.REFRESH &&
+      native.refreshOwner !== undefined &&
+      server !== null &&
+      server === native.before
+    ) {
+      if (
+        current?.location !== location ||
+        (current.server !== native.refreshOwner && current.server !== server) ||
+        observed.refreshOwner !== native.refreshOwner
+      ) {
+        throw mismatch(priorUnproved);
+      }
+      return { kind: "refresh-before", installation: current, server };
+    }
+    if (
+      native.stage === NATIVE_STAGE.REFRESH &&
+      server !== null &&
+      current?.location !== location
+    ) {
+      throw mismatch(priorUnproved);
+    }
     const pluginMutation =
       native.stage === NATIVE_STAGE.INSTALL || native.stage === NATIVE_STAGE.REFRESH;
     const matchesPlan =
@@ -371,7 +410,7 @@ export class InstallOwnership {
         server,
         artifacts,
       };
-      if (dryRun) return { installation: completed, completed: true };
+      if (dryRun) return { kind: "standard", installation: completed, completed: true };
       try {
         this.save(completed);
         this.clearPending(client);
@@ -380,7 +419,7 @@ export class InstallOwnership {
           "Could not publish recovered ownership. Retry the installation operation.",
         );
       }
-      return { installation: this.get(client), completed: true };
+      return { kind: "standard", installation: this.get(client), completed: true };
     }
     if (
       server !== native.before &&
@@ -393,18 +432,14 @@ export class InstallOwnership {
     ) {
       throw mismatch("The native entry changed. Preserved the installation.");
     }
+    if (native.stage === NATIVE_STAGE.REFRESH && server !== (current?.server ?? null)) {
+      throw mismatch(priorUnproved);
+    }
     const managedMarketplace =
       marketplace === native.marketplace ? native.marketplace : null;
-    const ownedRefreshBefore =
-      native.stage === NATIVE_STAGE.REFRESH &&
-      server === native.before &&
-      current?.server === native.refreshOwner &&
-      current !== undefined;
-    if (
-      (!ownedRefreshBefore && server !== (current?.server ?? null)) ||
-      managedMarketplace !== null
-    ) {
+    if (server !== (current?.server ?? null) || managedMarketplace !== null) {
       return {
+        kind: "standard",
         installation: current,
         partial: { stage: native.stage, server, marketplace: managedMarketplace },
       };
@@ -418,7 +453,7 @@ export class InstallOwnership {
         );
       }
     }
-    return { installation: current };
+    return { kind: "standard", installation: current };
   }
 
   clearPending(client: string): void {

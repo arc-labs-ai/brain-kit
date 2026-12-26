@@ -87,13 +87,25 @@ async function removeChosen(
   let failed = false;
   for (const target of chosen) {
     try {
-      const { installation: entry, partial } = ownership.recover(
+      const recovered = ownership.recover(
         target.id,
         serverLocation(target),
         (intent) => observeInstall(target, intent),
         options.dryRun,
       );
-      if (partial) {
+      const { installation: entry, partial } = recovered;
+      if (recovered.kind === "refresh-before") {
+        const snapshot = removalSnapshot(target);
+        if (snapshot.server !== recovered.server) {
+          throw new RemovalError(changedEntry);
+        }
+        const verified = { ...recovered.installation, server: recovered.server };
+        if (!options.dryRun) {
+          ownership.save(verified);
+          ownership.clearPending(target.id);
+        }
+        await removeInstallation(target, verified, ownership, options, snapshot);
+      } else if (partial) {
         const snapshot = removalSnapshot(target);
         const { server } = snapshot;
         if (
@@ -133,6 +145,11 @@ async function removeChosen(
       } else if (entry) {
         await removeInstallation(target, entry, ownership, options);
       } else if (options.clients.length) {
+        if (removalSnapshot(target).server !== undefined) {
+          throw new RemovalError(
+            "No ownership record for the MCP entry. Preserved the installation.",
+          );
+        }
         item("skip", target.label, "No managed installation recorded.");
       }
     } catch (error) {
@@ -142,7 +159,7 @@ async function removeChosen(
         target.label,
         error instanceof RemovalError || error instanceof InstallRecoveryError
           ? error.message
-          : "Could not verify or remove the installation. Run disconnect again.",
+          : "Could not verify or remove the installation. Check ownership and client configuration, then retry.",
       );
     }
   }
@@ -150,6 +167,8 @@ async function removeChosen(
 }
 
 class RemovalError extends Error {}
+
+const changedEntry = "The MCP entry changed. Preserved the installation.";
 
 async function removeInstallation(
   target: ClientTarget,
@@ -160,17 +179,11 @@ async function removeInstallation(
 ): Promise<void> {
   let entry = installation;
   if (entry.location !== serverLocation(target)) {
-    item(
-      "warn",
-      target.label,
-      "The install location changed. Preserved the installation.",
-    );
-    return;
+    throw new RemovalError("The install location changed. Preserved the installation.");
   }
   const { server, nativeKey } = snapshot ?? removalSnapshot(target);
   if (server !== undefined && server !== entry.server) {
-    item("warn", target.label, "The MCP entry changed. Preserved the installation.");
-    return;
+    throw new RemovalError(changedEntry);
   }
 
   // Keep the credential in its config until revocation has been acknowledged.

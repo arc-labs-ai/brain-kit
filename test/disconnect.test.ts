@@ -610,6 +610,10 @@ else if (args[0] === "--init-only") {
   fs.writeFileSync(plugins, JSON.stringify(entries));
   if (process.env.FIXTURE_CRASH_AFTER_PLUGIN_INSTALL) process.kill(process.ppid, "SIGKILL");
 } else if (command === "plugin update") {
+  if (process.env[${JSON.stringify(beforeRefreshEnv)}]) {
+    process.kill(process.ppid, "SIGKILL");
+    process.exit(1);
+  }
   const entries = JSON.parse(fs.readFileSync(plugins, "utf8"));
   const active = current();
   const manifest = JSON.parse(fs.readFileSync(sourceRoot + "/" + manifestPath, "utf8"));
@@ -653,7 +657,16 @@ else if (args[0] === "--init-only") {
     return { registration, listing, options, initialPlugins, market, manifest };
   }
 
-  type InterruptStage = "codex" | "plugin" | "refresh" | "before options" | "options";
+  const beforeRefresh = "before refresh";
+  const beforeRefreshEnv = "FIXTURE_CRASH_BEFORE_PLUGIN_REFRESH";
+
+  type InterruptStage =
+    | typeof beforeRefresh
+    | "codex"
+    | "plugin"
+    | "refresh"
+    | "before options"
+    | "options";
 
   function fixtureConnect(
     client: string,
@@ -715,6 +728,7 @@ else if (args[0] === "--init-only") {
       {
         env: {
           ...process.env,
+          [beforeRefreshEnv]: stage === beforeRefresh ? "1" : "",
           FIXTURE_CRASH_AFTER_PLUGIN_REFRESH: stage === "refresh" ? "1" : "",
           FIXTURE_CRASH_AFTER_PLUGIN_INSTALL: stage === "plugin" ? "1" : "",
           FIXTURE_CRASH_BEFORE_PLUGIN_OPTIONS: stage === "before options" ? "1" : "",
@@ -942,6 +956,67 @@ else if (args[0] === "--init-only") {
     ownershipChildTimeout,
   );
 
+  it.each([
+    [beforeRefresh, "verified"],
+    ["refresh", "verified"],
+    ["before options", "verified"],
+    ["options", "verified"],
+    [beforeRefresh, "unreadable"],
+    [beforeRefresh, "missing"],
+  ] as const)(
+    "disconnect after an interrupted Claude refresh (%s, %s ownership)",
+    async (stage, proof) => {
+      const client = NATIVE_CLIENT_ID.CLAUDE_CODE;
+      const isolated = isolatedClaudeCli(false);
+      const { listing, registration, options, manifest } = claudeFixture(
+        false,
+        false,
+        isolated,
+      );
+      const initial = fixtureConnect(client, undefined, isolated.cli, null);
+      expect(initial.status, initial.stderr).toBe(EXIT_CODE.SUCCESS);
+      const source = join(manifest, manifestPath);
+      const document = JSON.parse(readFileSync(source, "utf8"));
+      writeFileSync(source, JSON.stringify({ ...document, version: newVersion }));
+      const interrupted = fixtureConnect(
+        client,
+        stage,
+        isolated.cli,
+        stage === "options" ? null : newGrant,
+      );
+      expect(interrupted.signal, interrupted.stderr).toBe(forceTerminate);
+      const [active] = JSON.parse(readFileSync(listing, "utf8"));
+      expect(active.version).toBe(
+        stage === beforeRefresh ? document.version : newVersion,
+      );
+      expect(JSON.parse(readFileSync(options, "utf8")).api_key).toBe(key);
+      const pending = join(home, ".brain", ["pending", client, "install.json"].join("-"));
+      if (proof !== "verified") {
+        const cached = join(active.installPath, manifestPath);
+        if (proof === "unreadable") writeFileSync(cached, "{");
+        else rmSync(cached);
+        const paths = [listing, registration, options, pending, ownership];
+        const original = paths.map((path) => readFileSync(path, "utf8"));
+        expect(await remove("--client", client)).toBe(EXIT_CODE.FAILURE);
+        expect(process.stderr.write).toHaveBeenCalledWith(
+          expect.stringContaining("Preserved the installation."),
+        );
+        expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(original);
+        expect(revocations()).toBe(0);
+        return;
+      }
+
+      expect(await remove("--client", client)).toBe(EXIT_CODE.SUCCESS);
+      expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual([]);
+      expect(JSON.parse(readFileSync(registration, "utf8"))).toEqual([]);
+      expect(existsSync(options)).toBe(false);
+      expect(existsSync(pending)).toBe(false);
+      expect(JSON.parse(readFileSync(ownership, "utf8"))).toEqual([]);
+      expect(revocations()).toBe(1);
+    },
+    ownershipChildTimeout,
+  );
+
   it(
     "installation recovery of interrupted Claude refresh keeps ownership across the options checkpoint",
     async () => {
@@ -1083,7 +1158,7 @@ else if (args[0] === "--init-only") {
         : ownership;
       const paths = [listing, registration, options, record];
       const before = paths.map((path) => readFileSync(path, "utf8"));
-      expect(await remove()).toBe(partial ? 1 : 0);
+      expect(await remove()).toBe(EXIT_CODE.FAILURE);
       expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(before);
       expect(revocations()).toBe(0);
     },
@@ -1142,7 +1217,7 @@ else if (args[0] === "--init-only") {
     const server = cursorServer();
     if (!server) throw new Error("Missing fixture server");
     mergeServer(file(cursor), SERVER_NAME, OURS_REMOTE);
-    expect(await remove()).toBe(0);
+    expect(await remove()).toBe(EXIT_CODE.FAILURE);
     expect(cursorServer()).toEqual(OURS_REMOTE);
     expect(revocations()).toBe(0);
     mergeServer(file(cursor), SERVER_NAME, server);
@@ -1157,7 +1232,7 @@ else if (args[0] === "--init-only") {
   it("preserves unproven installs with missing or corrupt ownership", async () => {
     expect(await connect("--client", "cursor")).toBe(0);
     rmSync(ownership);
-    expect(await remove("--client", "cursor")).toBe(0);
+    expect(await remove("--client", "cursor")).toBe(EXIT_CODE.FAILURE);
     expect(cursorServer()).toBeDefined();
     writeFileSync(ownership, "broken");
     expect(await remove("--client", "cursor")).toBe(1);
