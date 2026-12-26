@@ -1,8 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { main } from "../src/cli.js";
 import { install } from "../src/clients/install.js";
 import { targetById } from "../src/clients/targets.js";
 import { connect } from "../src/commands/connect.js";
@@ -110,9 +112,17 @@ if (args[0] === "--version") {
   if (process.env.FIXTURE_CLAUDE_CONFIGURE === "refuses") {
     console.error("could not save", values.api_key);
     process.exitCode = 1;
+  } else if (process.env.FIXTURE_CLAUDE_CONFIGURE === "secure-storage") {
+    console.error("Failed to save sensitive plugin options for brain@arc-labs to secure storage", values.api_key);
+    process.exitCode = 1;
   } else if (process.env.FIXTURE_CLAUDE_CONFIGURE === "unsupported") {
     console.error("unknown option --values-stdin", values.api_key);
     process.exitCode = 1;
+  } else if (args.includes("--json")) {
+    const saved = process.env.FIXTURE_CLAUDE_CONFIGURE === "incomplete"
+      ? ["brain_space"]
+      : Object.keys(values);
+    console.log(JSON.stringify({ saved }));
   }
 } else {
   console.error("unexpected fixture command", command);
@@ -399,6 +409,42 @@ if (args[0] === "--version") {
       false,
     );
   });
+
+  it.each(["secure-storage", "incomplete"])(
+    "exits non-zero through the CLI when plugin option saving is %s",
+    async (mode) => {
+      vi.stubEnv("FIXTURE_CLAUDE_FRESH_INSTALL", join(home, "installed"));
+      vi.stubEnv("FIXTURE_CLAUDE_CONFIGURE", mode);
+      listing([userPlugin()]);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: URL | string) => {
+          const path = new URL(input).pathname;
+          if (path === "/v1/connect/config") {
+            return Response.json({ backend_url: BACKEND, mcp_url: MCP });
+          }
+          if (path === "/v1/whoami") {
+            return Response.json({ namespace: "fixture", space: SPACE });
+          }
+          throw new Error(`Unexpected fixture request: ${path}`);
+        }),
+      );
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+
+      expect(
+        await main(
+          ["connect", "--local", "--client", "claude-code", "--key-stdin"],
+          "0.2.0",
+          Readable.from([KEY]),
+        ),
+      ).toBe(1);
+
+      const output = stderr.mock.calls.map(([line]) => String(line)).join("");
+      expect(output).toMatch(/Claude Code.*could not save Brain plugin options/);
+      if (mode === "secure-storage") expect(output).toContain("secure storage refused");
+      expect(output).not.toContain(KEY);
+    },
+  );
 
   it("reports an old plugin and still configures Cursor through connect", async () => {
     vi.stubEnv("FIXTURE_CLAUDE_FRESH_INSTALL", join(home, "installed"));

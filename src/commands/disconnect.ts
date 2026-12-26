@@ -22,6 +22,8 @@ import {
   PLUGIN,
   marketplaceState,
   mightUseCredential,
+  partialPluginPath,
+  readPartialPlugin,
   serverIdentity,
   serverLocation,
   storedConfigRemains,
@@ -49,9 +51,8 @@ export async function disconnect(options: DisconnectOptions): Promise<number> {
   }
 
   try {
-    const ownership = new InstallOwnership();
-    if (options.dryRun || !chosen.some((target) => ownership.get(target.id))) {
-      return await removeChosen(chosen, ownership, options);
+    if (options.dryRun) {
+      return await removeChosen(chosen, new InstallOwnership(), options);
     }
     const release = lockInstallOwnership();
     try {
@@ -76,13 +77,43 @@ async function removeChosen(
   let failed = false;
   for (const target of chosen) {
     const entry = ownership.get(target.id);
-    if (!entry) {
-      if (options.clients.length)
-        item("skip", target.label, "No managed installation recorded.");
-      continue;
-    }
     try {
-      await removeInstallation(target, entry, ownership, options);
+      const partial = target.writer.kind === "plugin" ? readPartialPlugin() : undefined;
+      if (partial) {
+        const server = serverIdentity(target);
+        if (
+          partial.location !== serverLocation(target) ||
+          (server !== undefined && server !== partial.server && server !== entry?.server)
+        ) {
+          item(
+            "warn",
+            target.label,
+            "The partial installation changed. Preserved the installation.",
+          );
+          continue;
+        }
+        if (server !== undefined && server !== entry?.server) {
+          removeManagedServer(target, options.dryRun);
+        }
+        if (entry) await removeInstallation(target, entry, ownership, options);
+        else checkPluginOptionsRemoved(target, options.dryRun);
+        const removedMarketplace =
+          partial.marketplace === null ||
+          removeArtifact(
+            target,
+            {
+              kind: "marketplace",
+              path: partial.location,
+              identity: partial.marketplace,
+            },
+            options.dryRun,
+          );
+        if (removedMarketplace && !options.dryRun) rmSync(partialPluginPath());
+      } else if (entry) {
+        await removeInstallation(target, entry, ownership, options);
+      } else if (options.clients.length) {
+        item("skip", target.label, "No managed installation recorded.");
+      }
     } catch (error) {
       failed = true;
       item(
@@ -151,25 +182,9 @@ async function removeInstallation(
   if (server !== undefined) {
     if (serverIdentity(target) !== entry.server)
       throw new RemovalError("The MCP entry changed during disconnect.");
-    const removal = uninstall(target, options.dryRun);
-    if (removal.status === "failed" || removal.status === "kept") {
-      throw new RemovalError("Could not remove the MCP entry. Run disconnect again.");
-    }
-    if (!options.dryRun && serverIdentity(target) !== undefined) {
-      throw new RemovalError("The MCP entry is still present. Run disconnect again.");
-    }
-    item(options.dryRun ? "skip" : "ok", target.label, removal.detail);
+    removeManagedServer(target, options.dryRun);
   }
-
-  if (
-    !options.dryRun &&
-    target.writer.kind === "plugin" &&
-    storedConfigRemains(target.writer.bin, `${PLUGIN}@${MARKETPLACE}`)
-  ) {
-    throw new RemovalError(
-      "Claude Code still reports stored Brain options. Clear the options and run disconnect again.",
-    );
-  }
+  checkPluginOptionsRemoved(target, options.dryRun);
 
   const retained: Artifact[] = [];
   for (const artifact of entry.artifacts) {
@@ -199,6 +214,29 @@ async function removeInstallation(
   if (target.writer.kind === "json") {
     const backup = backupPath(target.writer.path);
     if (existsSync(backup)) item("skip", "backup", backup);
+  }
+}
+
+function removeManagedServer(target: ClientTarget, dryRun: boolean): void {
+  const removal = uninstall(target, dryRun);
+  if (removal.status === "failed" || removal.status === "kept") {
+    throw new RemovalError("Could not remove the MCP entry. Run disconnect again.");
+  }
+  if (!dryRun && serverIdentity(target) !== undefined) {
+    throw new RemovalError("The MCP entry is still present. Run disconnect again.");
+  }
+  item(dryRun ? "skip" : "ok", target.label, removal.detail);
+}
+
+function checkPluginOptionsRemoved(target: ClientTarget, dryRun: boolean): void {
+  if (
+    !dryRun &&
+    target.writer.kind === "plugin" &&
+    storedConfigRemains(target.writer.bin, `${PLUGIN}@${MARKETPLACE}`)
+  ) {
+    throw new RemovalError(
+      "Claude Code still reports stored Brain options. Clear the options and run disconnect again.",
+    );
   }
 }
 

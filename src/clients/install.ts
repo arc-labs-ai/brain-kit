@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "jsonc-parser";
 import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
+import { writeOwnerOnly } from "../fs/atomic.js";
 import { codexConfigPath, probeCodex, writeCodexConfig } from "./codex-config.js";
 import { identity, optionalText } from "./install-ownership.js";
 import {
@@ -194,6 +195,22 @@ export function installForConnect(
   spec: ServerSpec,
   dryRun: boolean,
 ): Outcome {
+  if (!dryRun && target.writer.kind === "plugin" && spec.transport === "http") {
+    const { bin } = target.writer;
+    const marketBefore = marketplaceState(bin);
+    const outcome = install(target, spec, false);
+    if (outcome.status === "failed") {
+      try {
+        recordPartialPlugin(target, marketBefore);
+      } catch {
+        return {
+          ...outcome,
+          detail: `${outcome.detail}. Could not record partial install ownership`,
+        };
+      }
+    }
+    return outcome;
+  }
   return install(
     target,
     target.id === "claude-desktop" && spec.transport === "http"
@@ -201,6 +218,59 @@ export function installForConnect(
       : spec,
     dryRun,
   );
+}
+
+export type PartialPlugin = {
+  location: string;
+  server: string | null;
+  marketplace: string | null;
+};
+
+export function partialPluginPath(): string {
+  return join(homedir(), ".brain", "partial-claude-install.json");
+}
+
+export function readPartialPlugin(): PartialPlugin | undefined {
+  const source = optionalText(partialPluginPath());
+  if (source === undefined) return undefined;
+  const record: unknown = JSON.parse(source);
+  if (
+    !isRecord(record) ||
+    typeof record.location !== "string" ||
+    !isFingerprintOrNull(record.server) ||
+    !isFingerprintOrNull(record.marketplace)
+  ) {
+    throw new Error("Invalid partial Claude Code installation");
+  }
+  return {
+    location: record.location,
+    server: record.server,
+    marketplace: record.marketplace,
+  };
+}
+
+function isFingerprintOrNull(value: unknown): value is string | null {
+  return value === null || (typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
+}
+
+/** Record the Claude Code resources that a failed connect left available for disconnect. */
+function recordPartialPlugin(target: ClientTarget, marketBefore: MarketplaceState): void {
+  if (target.writer.kind !== "plugin") return;
+  const location = serverLocation(target);
+  const previous = readPartialPlugin();
+  if (previous && previous.location !== location) {
+    throw new Error("Partial Claude Code installation location changed");
+  }
+  const market = marketplaceState(target.writer.bin);
+  const marketplace =
+    marketBefore.kind === "absent" && market.kind === "ours" && market.where
+      ? identity(market.where)
+      : (previous?.marketplace ?? null);
+  const server = serverIdentity(target) ?? null;
+  if (server === null && marketplace === null) return;
+
+  const record: PartialPlugin = { location, server, marketplace };
+  writeOwnerOnly(partialPluginPath(), `${JSON.stringify(record)}\n`);
 }
 
 /** Configure `target` for `spec`. */
@@ -423,15 +493,26 @@ function storePluginConfig(
     mcp_url: spec.url,
     brain_space: spec.space,
   });
-  const saved = run(bin, ["plugin", "configure", id, "--values-stdin"], {
+  const saved = run(bin, ["plugin", "configure", id, "--values-stdin", "--json"], {
     input: `${values}\n`,
   });
-  return saved.code === 0
+  const receipt = jsonFrom(saved);
+  const names = isRecord(receipt) && Array.isArray(receipt.saved) ? receipt.saved : [];
+  const confirmed = ["api_key", "brain_url", "mcp_url", "brain_space"].every((name) =>
+    names.includes(name),
+  );
+  const storageRefused = [saved.stderr, saved.stdout].some((output) =>
+    output.includes(
+      `Failed to save sensitive plugin options for ${id} to secure storage`,
+    ),
+  );
+  return saved.code === 0 && confirmed
     ? { status: "configured", detail: "workspace options saved" }
     : {
         status: "failed",
-        detail:
-          "could not save Brain plugin options; check the installed Claude Code version and run connect again",
+        detail: storageRefused
+          ? "could not save Brain plugin options; Claude Code’s secure storage refused the API key. Check access to your credential store and run connect again"
+          : "could not save Brain plugin options; check the installed Claude Code version and run connect again",
       };
 }
 

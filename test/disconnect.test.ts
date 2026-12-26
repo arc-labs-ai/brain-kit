@@ -390,19 +390,24 @@ else if (area === "mcp" && action === "remove" && name === "brain") {
   });
 
   it.each([
-    ["preserves the pre-existing marketplace", true],
-    ["removes the managed marketplace", false],
-  ])("removes Claude Code and Codex together and %s", async (_label, preexisting) => {
-    const registration = join(home, "marketplaces.json");
-    const listing = join(home, "plugins.json");
-    const checkout = process.cwd();
-    const manifest = join(checkout, "clients", "claude-code");
-    const market = [{ name: "arc-labs", path: checkout }];
-    writeFileSync(registration, JSON.stringify(preexisting ? market : []));
-    writeFileSync(listing, "[]");
-    writeFileSync(
-      join(home, "bin", "claude"),
-      String.raw`#!${process.execPath}
+    ["preserves the pre-existing marketplace", true, false],
+    ["removes the managed marketplace", false, false],
+    ["removes the partial install and preserves unrelated config", false, true],
+  ])(
+    "removes Claude Code and Codex together and %s",
+    async (_label, preexisting, partial) => {
+      const registration = join(home, "marketplaces.json");
+      const listing = join(home, "plugins.json");
+      const checkout = process.cwd();
+      const manifest = join(checkout, "clients", "claude-code");
+      const market = [{ name: "arc-labs", path: checkout }];
+      writeFileSync(registration, JSON.stringify(preexisting ? market : []));
+      const unrelated = { id: "unrelated@elsewhere", scope: "user" };
+      const initialPlugins = partial ? [unrelated] : [];
+      writeFileSync(listing, JSON.stringify(initialPlugins));
+      writeFileSync(
+        join(home, "bin", "claude"),
+        String.raw`#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const command = args.slice(0, 2).join(" ");
@@ -424,38 +429,51 @@ else if (command === "mcp get") {
 } else if (command === "plugin list") {
   console.log(fs.readFileSync(plugins, "utf8"));
 } else if (command === "plugin install") {
-  fs.writeFileSync(plugins, JSON.stringify([{
+  const entries = JSON.parse(fs.readFileSync(plugins, "utf8"));
+  entries.push({
     id: "brain@arc-labs", scope: "user", version: "fixture",
     installPath: ${JSON.stringify(manifest)}
-  }]));
+  });
+  fs.writeFileSync(plugins, JSON.stringify(entries));
 } else if (command === "plugin update") {
   console.log(JSON.stringify({ updateOutcome: "up_to_date" }));
 } else if (command === "plugin configure") {
-  if (args.includes("--values-stdin")) JSON.parse(fs.readFileSync(0, "utf8"));
-  else console.log("api_key (not set)");
+  if (args.includes("--values-stdin")) {
+    const values = JSON.parse(fs.readFileSync(0, "utf8"));
+    if (${partial}) {
+      console.error("Failed to save sensitive plugin options for brain@arc-labs to secure storage");
+      process.exitCode = 1;
+    } else console.log(JSON.stringify({ saved: Object.keys(values) }));
+  } else console.log("api_key (not set)");
 } else if (command === "plugin uninstall" && args.includes("--scope") && args.includes("user")) {
-  fs.writeFileSync(plugins, "[]");
+  const entries = JSON.parse(fs.readFileSync(plugins, "utf8"));
+  fs.writeFileSync(plugins, JSON.stringify(entries.filter(({ id }) => id !== args[2])));
   console.log(JSON.stringify({ outcome: "ok" }));
 } else process.exitCode = 2;
 `,
-      { mode: 0o700 },
-    );
-    expect(
-      await connect("--client", "claude-code", "--client", "codex", "--key-stdin"),
-    ).toBe(0);
-    expect(JSON.parse(readFileSync(listing, "utf8"))).toHaveLength(1);
-    expect(codexServer()).toBe("found");
-    expect(await remove("--dry-run")).toBe(0);
-    expect(JSON.parse(readFileSync(listing, "utf8"))).toHaveLength(1);
-    expect(codexServer()).toBe("found");
-    expect(await remove()).toBe(0);
-    expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual([]);
-    expect(JSON.parse(readFileSync(registration, "utf8"))).toEqual(
-      preexisting ? market : [],
-    );
-    expect(codexServer()).toBe("none");
-    expect(revocations()).toBe(0);
-  });
+        { mode: 0o700 },
+      );
+      expect(
+        await connect("--client", "claude-code", "--client", "codex", "--key-stdin"),
+      ).toBe(partial ? 1 : 0);
+      expect(JSON.parse(readFileSync(listing, "utf8"))).toHaveLength(
+        initialPlugins.length + 1,
+      );
+      expect(codexServer()).toBe("found");
+      expect(await remove("--dry-run")).toBe(0);
+      expect(JSON.parse(readFileSync(listing, "utf8"))).toHaveLength(
+        initialPlugins.length + 1,
+      );
+      expect(codexServer()).toBe("found");
+      expect(await remove()).toBe(0);
+      expect(JSON.parse(readFileSync(listing, "utf8"))).toEqual(initialPlugins);
+      expect(JSON.parse(readFileSync(registration, "utf8"))).toEqual(
+        preexisting ? market : [],
+      );
+      expect(codexServer()).toBe("none");
+      expect(revocations()).toBe(0);
+    },
+  );
 
   it("leaves the supplied key active and dry-run changes no files", async () => {
     expect(await connect("--client", "cursor", "--key-stdin")).toBe(0);
