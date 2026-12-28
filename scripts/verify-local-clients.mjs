@@ -5,16 +5,14 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
-import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import {
   http,
   CSRF_HEADERS,
   REFRESH_COOKIE,
   createAccounts,
 } from "../../.work/bin/observe/accounts.mjs";
-import { probeWorkspace } from "../dist/commands/doctor-probe.js";
 
 const gateway = "http://127.0.0.1:8080";
 const mcp = "http://127.0.0.1:8765/mcp";
@@ -58,15 +56,17 @@ async function cleanup(label, action, successLabel) {
 async function revokeCredential(label, path, bearer, providerKey, revokedLabel = label) {
   await cleanup(
     label,
-    async () => {
-      const { status, json } = await http(gateway, "DELETE", path, { bearer });
-      if (status === 204) return label;
-      if (status === 409 && json?.code === "api_key.revoked") return revokedLabel;
-      const code = safeProblemCode(json?.code, providerKey, bearer);
-      throw new CheckFailure(`HTTP ${status} ${code}`);
-    },
+    () => requestCredentialRevocation(label, path, bearer, providerKey, revokedLabel),
     (result) => result,
   );
+}
+
+export async function requestCredentialRevocation(label, path, bearer, providerKey, revokedLabel) {
+  const { status, json } = await http(gateway, "DELETE", path, { bearer });
+  if (status === 204) return label;
+  if (status === 410 && json?.code === "api_key.revoked") return revokedLabel;
+  const code = safeProblemCode(json?.code, providerKey, bearer);
+  throw new CheckFailure(`HTTP ${status} ${code}`);
 }
 
 function safeProblemCode(code, ...secrets) {
@@ -180,6 +180,7 @@ function claudePlugin(env) {
 async function codexServer(home) {
   try {
     const source = await readFile(join(home, ".codex/config.toml"), "utf8");
+    const { getStaticTOMLValue, parseTOML } = await import("toml-eslint-parser");
     return getStaticTOMLValue(parseTOML(source)).mcp_servers?.brain;
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
@@ -398,6 +399,7 @@ async function verifyInstallation(env, client, key, identity) {
     await cleanup(
       `${client} MCP initialize, tools/list, identity and memory round trip`,
       async () => {
+        const { probeWorkspace } = await import("../dist/commands/doctor-probe.js");
         const result = await probeWorkspace(
           profileRpc(profile, identity, evidence),
           { ...identity, space },
@@ -591,17 +593,19 @@ async function run() {
   }
 }
 
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  process.on(signal, () => {
-    if (!interrupted) console.error(`FAIL harness interrupted (${signal})`);
-    interrupted = true;
-  });
-}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => {
+      if (!interrupted) console.error(`FAIL harness interrupted (${signal})`);
+      interrupted = true;
+    });
+  }
 
-try {
-  await run();
-} catch {
-  if (!failed) console.error("FAIL harness setup");
-  failed = true;
+  try {
+    await run();
+  } catch {
+    if (!failed) console.error("FAIL harness setup");
+    failed = true;
+  }
+  process.exitCode = failed || interrupted ? 1 : 0;
 }
-process.exitCode = failed || interrupted ? 1 : 0;
