@@ -1,9 +1,15 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeCodexConfig } from "../src/clients/codex-config.js";
-import { installForConnect } from "../src/clients/index.js";
+import {
+  SERVER_NAME,
+  appSupport,
+  installForConnect,
+  readServer,
+} from "../src/clients/index.js";
 import { installForConnect as persistConnect } from "../src/clients/install.js";
 import { type ConnectOptions, connect } from "../src/commands/connect.js";
 import { item } from "../src/ui.js";
@@ -166,6 +172,49 @@ describe("browser connect app reports", () => {
     for (const [, request] of fetch.mock.calls) {
       expect(new Headers(request?.headers).get("x-brain-client")).toBe(BRAIN_CLIENT);
     }
+  });
+
+  it("writes the approved space into each chosen app before reporting exactly those apps", async () => {
+    const cursor = join(home, ".cursor", "mcp.json");
+    const codex = join(home, ".codex", "config.toml");
+    const desktop = join(appSupport(), "Claude", "claude_desktop_config.json");
+    const seenAtReport: { cursor: unknown; codex: unknown }[] = [];
+    const { atReport, fetch } = fixture(() => {
+      seenAtReport.push({
+        cursor: readServer({ path: cursor, key: "mcpServers" }, SERVER_NAME),
+        codex: getStaticTOMLValue(parseTOML(readFileSync(codex, "utf8"))).mcp_servers
+          ?.brain,
+      });
+      return reported();
+    });
+
+    expect(await connect({ ...OPTIONS, clients: ["cursor", "codex"] })).toBe(0);
+
+    const begin = fetch.mock.calls.find(
+      ([url]) => new URL(String(url)).pathname === BEGIN,
+    );
+    expect(JSON.parse(String(begin?.[1]?.body)).clients).toEqual(["cursor", "codex"]);
+    const headers = {
+      Authorization: `Bearer ${GRANT.api_key}`,
+      "X-Brain-Space": GRANT.space,
+    };
+    expect(seenAtReport).toEqual([
+      {
+        cursor: expect.objectContaining({
+          url: GRANT.mcp_url,
+          headers: expect.objectContaining(headers),
+        }),
+        codex: expect.objectContaining({
+          url: GRANT.mcp_url,
+          http_headers: expect.objectContaining(headers),
+        }),
+      },
+    ]);
+    expect(existsSync(desktop)).toBe(false);
+    expect(atReport).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(atReport.mock.calls[0]?.[0]?.body))).toEqual({
+      apps: { configured: ["cursor", "codex"], failed: [] },
+    });
   });
 
   it("report_after_window_ignored", async () => {

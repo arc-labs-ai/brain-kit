@@ -1285,6 +1285,29 @@ else if (args[0] === "--init-only") {
     expect(revocations()).toBe(0);
   });
 
+  it("removes Brain from every app after the key was revoked in the dashboard", async () => {
+    mkdirSync(dirname(cursor), { recursive: true });
+    mergeServer(file(cursor), "other", OURS_LOCAL);
+    expect(await connect("--client", "cursor", "--client", "codex")).toBe(0);
+    expect(cursorServer()).toBeDefined();
+    expect(codexServer()).toBe("found");
+    expect(existsSync(guide())).toBe(true);
+
+    // The gateway acknowledges a self-revoke of an already-revoked computer
+    // key with 204, so a key revoked in the dashboard is answered like a live one.
+    expect(await remove()).toBe(0);
+    expect(revocations()).toBe(1);
+    expect(cursorServer()).toBeUndefined();
+    expect(readServer(file(cursor), "other")).toEqual(OURS_LOCAL);
+    expect(codexServer()).toBe("none");
+    expect(existsSync(guide())).toBe(false);
+    expect(existsSync(join(agentSkillsDir(), "brain-memory"))).toBe(false);
+    expect(JSON.parse(readFileSync(ownership, "utf8"))).toEqual([]);
+
+    expect(await remove()).toBe(0);
+    expect(revocations()).toBe(1);
+  });
+
   it("retries a failed revoke and does not repeat it after a failed local removal", async () => {
     expect(await connect("--client", "codex")).toBe(0);
     revokeStatus = 503;
